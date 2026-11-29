@@ -99,6 +99,7 @@ Time from starting Android to the launcher being displayed, not counting the fir
 | Device | Stage | Time |
 | --- | --- | --- |
 | iPhone 14 (iOS 17.3.1) | 1.25, the release check: median of five starts | 7.2 s (7.1 to 7.3); 8.4 s when iOS no longer holds the app's files in memory |
+| iPhone 17 Pro, 24 apps | 1.25: median of five starts | 6.8 s (6.2 to 9.1), 2.71 GB; 1.7 on the same phone was 7.3 s and 3.35 GB |
 | iPhone 15 Pro | Current, without the media services | about 8 s |
 | iPhone 15 Pro | Current, with the media services | about 10 s |
 | iPhone 17 Pro (iOS 27.0.1) | When the frame rate work was done | 7.7 to 8.5 s; 17.6 s on the first start |
