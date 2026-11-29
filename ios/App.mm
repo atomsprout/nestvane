@@ -2152,7 +2152,8 @@ static bool ApkContent(NSData* data) {
             // instead of 590, which is a tablet to Android: a taskbar, and two panes where apps have
             // them. It is off by default: before 1.16 the launcher stopped as it started at such a
             // density (fixed in the image), and apps' windows were not drawn on an iPad on 2026-11-23
-            // (see results/G0.md), which has not been tried on an iPad since.
+            // (see results/G0.md). On 2026-11-29 an iPad Air with 1.25 drew them; the home screen's search
+            // box lies over the dock's icons there, so it stays off by default.
             if (!getenv("NESTVANE_DISPLAY_DENSITY") && std::min(displaySize.width, displaySize.height) > defaultGuestWidth) {
                 const double shortSide = [NSUserDefaults.standardUserDefaults boolForKey:TabletLayoutKey] ? 800.0 : 590.0;
                 const int density = int(std::lround(160.0 * std::min(displaySize.width, displaySize.height) / shortSide));

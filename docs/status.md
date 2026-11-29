@@ -85,7 +85,7 @@ Unless noted, the build is a development-signed Release build.
 
 - **Bluetooth and Wi-Fi themselves.** Both services are there, but there is no hardware: Bluetooth cannot be turned on, and Wi-Fi shows as off and finds no networks. Android still reaches the network through a wired interface, over the phone's Wi-Fi or cellular connection.
 - **Hardware decoding of VP9 and AV1, and hardware encoding.** VP8, VP9, AV1 and all encoding are still software.
-- **A tablet's layout on an iPad is an experiment.** The app's Settings have a Tablet layout switch (on an iPad only), off by default. 1.16 fixes the launcher stopping as it starts at a tablet's density, and at such a density on an iPhone 14 the home screen, Settings and Files show. It has not been tried on an iPad since the fix. With 1.18 it was tried on an iPhone 14 at an iPad Air's display size (1160x1578): the home screen, Settings and Wikipedia show. With the switch off an iPad gets the phone's layout.
+- **A tablet's layout on an iPad is an experiment.** The app's Settings have a Tablet layout switch (on an iPad only), off by default. 1.16 fixes the launcher stopping as it starts at a tablet's density, and at such a density on an iPhone 14 the home screen, Settings and Files show. With 1.18 it was tried on an iPhone 14 at an iPad Air's display size (1160x1578): the home screen, Settings and Wikipedia show. With 1.25 it was tried on an iPad Air (M3): Android starts as fast as with the phone's layout (6.2 to 7.5 s), the home screen, Settings, Telegram (in its tablet layout), Element and a clock app show, in landscape and in portrait. One thing is wrong: the home screen's search box lies over the icons of the dock, over their top edge in landscape and about half of them in portrait. Settings still has one pane, and split screen, drag and drop, a keyboard and a mouse were not tried. With the switch off an iPad gets the phone's layout.
 - **Google apps and Play services.** The system is AOSP. Apps that need Google's services will not run.
 - **KernelSU modules.** The Manager lists none and cannot install one: nothing runs KernelSU's `ksud` as Android starts, and there are no overlay mounts for a module's files.
 - **Apps with heavy native code are slow**, because the native libraries inside an APK are interpreted. Some apps do not start. ScriptWidget's previews do not appear: it stops a script that runs past its deadline, and interpreted, its scripts do.
@@ -100,6 +100,7 @@ Time from starting Android to the launcher being displayed, not counting the fir
 | --- | --- | --- |
 | iPhone 14 (iOS 17.3.1) | 1.25, the release check: median of five starts | 7.2 s (7.1 to 7.3); 8.4 s when iOS no longer holds the app's files in memory |
 | iPhone 17 Pro, 24 apps | 1.25: median of five starts | 6.8 s (6.2 to 9.1), 2.71 GB; 1.7 on the same phone was 7.3 s and 3.35 GB |
+| iPad Air 11-inch (M3), 37 apps | 1.25: median of five starts | 7.5 s (6.4 to 9.6), 3.32 GB; 1.7 on the same iPad was 7.6 s and 3.15 GB. 39.7 s the first time after updating from 1.8 |
 | iPhone 15 Pro | Current, without the media services | about 8 s |
 | iPhone 15 Pro | Current, with the media services | about 10 s |
 | iPhone 17 Pro (iOS 27.0.1) | When the frame rate work was done | 7.7 to 8.5 s; 17.6 s on the first start |

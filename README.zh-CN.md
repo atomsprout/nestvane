@@ -78,7 +78,7 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
 ## 现在还不能做什么
 
 - **VP9、AV1 的硬件解码和所有硬件编码**：这些仍是软件做的。相机只有 640×480。
-- **iPad 上的平板布局**：在 iPad 上 Android 按手机的方式排版，画面清晰、铺满屏幕。
+- **iPad 上的平板布局**：在 iPad 上 Android 按手机的方式排版，画面清晰、铺满屏幕。App 的 Settings 里有一个试验性的 Tablet layout 开关：1.25 在 iPad Air 上能开机、应用能显示，但桌面的搜索框压在底栏图标上。
 - **Google 应用和 Play 服务**：这是 AOSP，依赖它们的应用跑不起来。
 - **自带大量原生代码的应用很慢**：应用自己的原生库是解释执行的，比以前快了约一倍，也能用上单独的核，但离原生的速度还很远。
 
@@ -118,7 +118,8 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
 | --- | --- |
 | 启动到 Android 桌面 | 7.2 秒（五次的中位数）；iOS 已经不留着 App 的文件时 8.4 秒 |
 | 同上，iPhone 17 Pro，装 24 个应用 | 6.8 秒；从旧版更新后的第一次约 17 秒 |
-| 内存占用 | 2.5 GB；iPhone 17 Pro 上装 24 个应用时 2.7 GB |
+| 同上，iPad Air（M3），装 37 个应用 | 7.5 秒；从旧版更新后的第一次约 40 秒 |
+| 内存占用 | 2.5 GB；iPhone 17 Pro 上装 24 个应用时 2.7 GB；iPad Air 上装 37 个应用时 3.3 GB |
 | App 下载大小 | 1.28 GB |
 | 手指持续拖动列表 | 每秒 58–60 帧；打开 120 Hz 后 111–120 帧（iPhone 17 Pro） |
 | 播放 H.264、HEVC 视频（硬件解码） | 1080p 和 4K 都约每秒 29 帧 |
@@ -129,7 +130,7 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
 
 - iOS 17 及以上，内存不少于 6 GB 的 iPhone 或 iPad。在 iPhone 14（iOS 17）、iPhone 15 Pro、iPhone 17 Pro 和 iPad Air（M3）上测试过。
 - Android 需要约 2.5–2.7 GB 内存，超过 iPhone 11 给单个 App 的上限。
-- 开机时间：iPhone 17 Pro 上 6.8 秒，iPhone 14 上 7.2 秒（都是 1.25）；iPhone 15 Pro 上一次测是约 8 秒，在更早的版本上。
+- 开机时间：iPhone 17 Pro 上 6.8 秒，iPhone 14 上 7.2 秒，iPad Air（M3）上 7.5 秒（都是 1.25）；iPhone 15 Pro 上一次测是约 8 秒，在更早的版本上。
 - [Releases](https://github.com/atomsprout/nestvane/releases) 里有一个不带签名的 IPA，需要用你自己的 Apple 开发者身份签名，
   做法和可用的侧载工具见 [docs/zh-CN/installing.md](docs/zh-CN/installing.md)。Nestvane 没有上架 App Store。
 - **需要付费的 Apple Developer Program 会员（每年 99 美元）。** App 签名时必须带上两项能力：Extended Virtual Addressing

@@ -92,6 +92,8 @@ for the app** gives that code the system it expects.
 - **Hardware decoding of VP9 and AV1, and all hardware encoding.** These are still done in software. The cameras
   give 640×480 only.
 - **A tablet's layout on an iPad.** Android is laid out as on a phone there, sharp and filling the screen.
+  A Tablet layout switch in the app's Settings is an experiment: on an iPad Air with 1.25 Android starts and apps show,
+  but the home screen's search box lies over the icons of the dock.
 - **Google apps and Play services.** This is AOSP. Apps that need them will not run.
 - **Apps with heavy native code are slow**: an app's own native libraries are interpreted, now about twice as fast
   as before and on a core of their own, but still far from native speed.
@@ -133,7 +135,8 @@ Version 1.25, on an iPhone 14 (iOS 17.3.1) unless noted. The running record, wit
 | --- | --- |
 | Boot to the Android launcher | 7.2 s (median of five starts); 8.4 s when iOS no longer holds the app's files in memory |
 | The same on an iPhone 17 Pro with 24 apps | 6.8 s; about 17 s the first time after updating from an old version |
-| Memory footprint | 2.5 GB; 2.7 GB on the iPhone 17 Pro with 24 apps |
+| The same on an iPad Air (M3) with 37 apps | 7.5 s; about 40 s the first time after updating from an old version |
+| Memory footprint | 2.5 GB; 2.7 GB on the iPhone 17 Pro with 24 apps; 3.3 GB on the iPad Air with 37 apps |
 | App download | 1.28 GB |
 | A finger kept moving on a list | 58–60 frames a second; with 120 Hz on, 111–120 (iPhone 17 Pro) |
 | Playing H.264 and HEVC video (hardware decoding) | about 29 frames a second, at 1080p and at 4K |
@@ -144,7 +147,7 @@ Version 1.25, on an iPhone 14 (iOS 17.3.1) unless noted. The running record, wit
 
 - iOS 17 or later, on an iPhone or iPad with at least 6 GB of memory. Tested on iPhone 14 (iOS 17), iPhone 15 Pro, iPhone 17 Pro and iPad Air (M3).
 - Android needs about 2.5–2.7 GB of memory, more than an iPhone 11 gives one app.
-- Start times: 6.8 seconds on an iPhone 17 Pro and 7.2 on an iPhone 14, both with 1.25; the iPhone 15 Pro was last measured at about 8 seconds, on an earlier version.
+- Start times: 6.8 seconds on an iPhone 17 Pro, 7.2 on an iPhone 14 and 7.5 on an iPad Air (M3), all with 1.25; the iPhone 15 Pro was last measured at about 8 seconds, on an earlier version.
 - The [releases](https://github.com/atomsprout/nestvane/releases) carry an IPA with no signature. You sign it
   with your own Apple developer identity; [docs/installing.md](docs/installing.md) says how, and which
   sideloading tools there are. Nestvane is not on the App Store.

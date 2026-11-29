@@ -100,7 +100,7 @@ The rule is unchanged: before a release, six starts on the same iPhone 14, and t
 
 Ten releases in the middle were a little slower than the baseline. They added features, and starts of one build differ by a few per cent anyway; when a release looked slower, old and new were installed in turn on the same phone. The rule now says so plainly: within 5% of the baseline counts as level, and a result that is level but slower is not recorded, so the bar does not creep.
 
-## On another phone
+## On other devices
 
 After the release, the same package went onto an iPhone 17 Pro that still had 1.7 and 24 Android apps on it.
 
@@ -111,6 +111,10 @@ After the release, the same package went onto an iPhone 17 Pro that still had 1.
 
 A cold start there takes about as long as a warm one (6.5 s): its storage is fast enough that reading ahead finishes in 1.7 seconds. The first start after updating straight from 1.7 took 17 seconds, since there was no record yet of what to read ahead. And starts vary more on that phone, mostly between 5.7 and 7.4 seconds, with two of about fifteen at 9.1 and 11.6.
 
+A day later it went onto an iPad Air (M3) that had 1.8 and 37 Android apps. The median of five starts is 7.5 seconds, level with 1.7's 7.6 there, and memory is 3.32 GB: more apps, and a display with more pixels. Starts vary most on this iPad, from 6.4 to 12.4 seconds; the slow ones are those where iOS had dropped the app's files from memory. The first start after updating took 40 seconds. 1080p video plays at 28 frames a second.
+
+The tablet layout, an experimental switch in the app's Settings since 1.16, was tried on a real iPad for the first time. Android starts as fast with it, and Settings, Telegram (in its own tablet layout), Element and a clock app show, in landscape and in portrait. One thing is wrong: the home screen's search box lies over the icons of the dock. The switch stays off by default.
+
 ## What has not changed
 
 - **Running Nestvane still needs a paid Apple developer account**, for the capability that gives it enough address space.
@@ -118,6 +122,6 @@ A cold start there takes about as long as a warm one (6.5 s): its storage is fas
 - **WeChat opens some times and not others.** Its own libraries are 47 to 61 MB each and nearly fill that same gigabyte. This is the next thing to do.
 - **With many large apps open, those in the background are still ended sooner than on a phone.**
 - **The cameras give 640×480**, VP9 and AV1 are decoded in software, and there is no Bluetooth.
-- **These eight releases were tested mainly on one iPhone 14.** The tablet layout has still not been tried on an iPad.
+- **These eight releases were tested mainly on one iPhone 14.** 1.25 was also run on an iPhone 17 Pro and an iPad Air. In the tablet layout the home screen's search box lies over the dock's icons, and split screen, drag and drop, a keyboard and a mouse were not tried.
 
 The record of every step, including what did not work, is in [`results/G0.md`](https://github.com/atomsprout/nestvane/blob/main/results/G0.md) (in Chinese), and each release has its notes on [GitHub](https://github.com/atomsprout/nestvane/releases).
