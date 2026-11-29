@@ -55,7 +55,7 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
 
 ## 现在能做什么
 
-- **Android 17 启动到桌面**：约 10 秒，安装后的第一次约 17 秒。运行的是原版的 `init`、`zygote`、`system_server`、
+- **Android 17 启动到桌面**：约 7 秒，安装或更新后的第一次约 15 到 17 秒。运行的是原版的 `init`、`zygote`、`system_server`、
   SurfaceFlinger、Launcher3、Settings 和 Files。
 - **安装并运行 APK**：从别的 App 用 Nestvane 打开 APK，或者在 Nestvane 里选 *Install APK…*。
 - **联网**：Android 应用使用 iPhone 的 Wi-Fi 或蜂窝网络。
@@ -65,8 +65,9 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
 - **自己写的短信**：用 *Send Text Message…* 给 Android 一个发件人和一段文字，Messaging 应用把它显示成一条收到的短信。
   等短信的应用（比如读验证码的）也能收到。不会发给任何人：Android 里没有电话号码，也没有射频。
 - **更新提示**：Nestvane 每天一次向 GitHub 询问最新的 Release，有新版时提示。
-- **视频和声音**：Android 的软件解码器能按每秒 30 帧播放 1080p 视频（H.264 和 HEVC），声音从手机放出来。NewPipe 能播放 YouTube 的视频流。
-- **横屏**：转动设备，Android 里的应用跟着转；要求横屏的应用显示方向正确。桌面保持启动时的方向。
+- **视频和声音**：H.264 和 HEVC 视频用 iPhone 的硬件解码器，到 4K 约每秒 29 帧，声音从手机放出来；VP9、AV1 是软件解码。NewPipe 能播放 YouTube 的视频流。
+- **横屏**：转动设备，Android 里的应用跟着转；要求横屏的应用显示方向正确，桌面也跟着转。
+- **相机**：前后两个相机能拍照、录像，画面是 640×480。
 - **麦克风**：在 iOS 里允许之后，录音的 Android 应用拿到的是设备的麦克风。新功能，目前只看到 Android 开始录音这一步。
 - **应用里的网页**：系统里带了 AOSP 的 Android System WebView 128，和其他部分一样预先翻译。WebView 里打开一篇 Wikipedia 文章 4 到 8 秒。JavaScript 不用 JIT。
 - **内置 root，需要时打开**：默认关，在 Nestvane 的设置里打开；之后应用执行 `su` 时，iOS 弹窗问你是否允许，允许后拿到 root，回答可以在设置里改。官方的 KernelSU Manager 也能用：显示 KernelSU 已工作，能给每个应用授权或拒绝 root，和 iOS 里的回答是同一份。它的模块还不能用。
@@ -76,7 +77,7 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
 
 ## 现在还不能做什么
 
-- **硬件视频解码和相机录像**：视频是软件解码的，1080p 每秒 30 帧够用。
+- **VP9、AV1 的硬件解码和所有硬件编码**：这些仍是软件做的。相机只有 640×480。
 - **iPad 上的平板布局**：在 iPad 上 Android 按手机的方式排版，画面清晰、铺满屏幕。
 - **Google 应用和 Play 服务**：这是 AOSP，依赖它们的应用跑不起来。
 - **自带大量原生代码的应用很慢**：应用自己的原生库是解释执行的，比以前快了约一倍，也能用上单独的核，但离原生的速度还很远。
@@ -111,24 +112,24 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
 
 ## 测量数据
 
-除特别说明外均在 iPhone 15 Pro 上测得。逐项的实验记录在 [`results/G0.md`](results/G0.md)。
+1.25 版，除特别说明外均在 iPhone 14（iOS 17.3.1）上测得。逐项的实验记录在 [`results/G0.md`](results/G0.md)。
 
 | | |
 | --- | --- |
-| 启动到 Android 桌面 | 约 8 秒；加上媒体服务后约 10 秒 |
-| 同上，iPhone 17 Pro | 9.5–10.9 秒；安装后的第一次约 17 秒 |
-| 内存占用 | 约 2.4–2.6 GB |
-| App 下载大小 | 1.07 GB |
+| 启动到 Android 桌面 | 7.2 秒（五次的中位数）；iOS 已经不留着 App 的文件时 8.4 秒 |
+| 同上，iPhone 17 Pro，装 24 个应用 | 6.8 秒；从旧版更新后的第一次约 17 秒 |
+| 内存占用 | 2.5 GB；iPhone 17 Pro 上装 24 个应用时 2.7 GB |
+| App 下载大小 | 1.28 GB |
 | 手指持续拖动列表 | 每秒 58–60 帧；打开 120 Hz 后 111–120 帧（iPhone 17 Pro） |
-| 播放 1280×720 的 H.264 视频 | 每秒 30 帧，与时钟同步 |
+| 播放 H.264、HEVC 视频（硬件解码） | 1080p 和 4K 都约每秒 29 帧 |
 | 翻译的模块 | 约 1230 个，分在 12 个 framework 里 |
 | 用 APK 装上的 104 个应用里能打开的 | 88 个 |
 
 ## 运行要求
 
 - iOS 17 及以上，内存不少于 6 GB 的 iPhone 或 iPad。在 iPhone 14（iOS 17）、iPhone 15 Pro、iPhone 17 Pro 和 iPad Air（M3）上测试过。
-- Android 需要约 2.3–2.6 GB 内存，超过 iPhone 11 给单个 App 的上限。
-- 手机越新跑得越快：iPhone 17 Pro 上开机约 7 秒，iPhone 15 Pro 上约 8 秒，iPhone 14 上 9–13 秒。
+- Android 需要约 2.5–2.7 GB 内存，超过 iPhone 11 给单个 App 的上限。
+- 开机时间：iPhone 17 Pro 上 6.8 秒，iPhone 14 上 7.2 秒（都是 1.25）；iPhone 15 Pro 上一次测是约 8 秒，在更早的版本上。
 - [Releases](https://github.com/atomsprout/nestvane/releases) 里有一个不带签名的 IPA，需要用你自己的 Apple 开发者身份签名，
   做法和可用的侧载工具见 [docs/zh-CN/installing.md](docs/zh-CN/installing.md)。Nestvane 没有上架 App Store。
 - **需要付费的 Apple Developer Program 会员（每年 99 美元）。** App 签名时必须带上两项能力：Extended Virtual Addressing

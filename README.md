@@ -57,7 +57,7 @@ for the app** gives that code the system it expects.
 
 ## What works today
 
-- **Android 17 boots to its launcher** in about 10 seconds, and about 17 the first time after installing: the real `init`, `zygote`,
+- **Android 17 boots to its launcher** in about 7 seconds, and 15 to 17 the first time after installing or updating: the real `init`, `zygote`,
   `system_server`, SurfaceFlinger, Launcher3, Settings and Files.
 - **APK files install and run.** Open an APK with Nestvane from another app, or choose *Install APK…*.
 - **Network.** Android apps use the iPhone's Wi-Fi or cellular connection.
@@ -70,10 +70,11 @@ for the app** gives that code the system it expects.
   shows it as an incoming message. Apps that wait for an SMS, to read a code for example, receive it too. Nothing is
   sent to anyone: Android has no phone number and no radio.
 - **An update notice.** Once a day Nestvane asks GitHub which release is the latest and tells you when there is a newer one.
-- **Video and sound.** Android's software decoders play 1080p video, H.264 and HEVC, at its 30 frames a second,
-  and the sound comes out of the phone. NewPipe plays a YouTube stream.
+- **Video and sound.** H.264 and HEVC video is decoded by the iPhone's own decoders, up to 4K at about 29 frames
+  a second, and the sound comes out of the phone; VP9 and AV1 are decoded in software. NewPipe plays a YouTube stream.
 - **Landscape.** Turn the device and Android's apps turn with it; an app that asks for landscape is shown the
-  right way up. The home screen keeps the way it was started.
+  right way up, and the home screen turns too.
+- **The cameras.** Front and back, for pictures and video, at 640×480.
 - **The microphone.** An Android app that records is given the device's microphone, once you allow it in iOS.
   New, and so far only seen as far as Android starting to record.
 - **Web pages inside apps.** Android System WebView 128 from AOSP is part of the system, translated ahead of time
@@ -88,8 +89,8 @@ for the app** gives that code the system it expects.
 
 ## What does not work yet
 
-- **Hardware video decoding and camera recording.** Video is decoded in software, which is enough for 1080p at
-  30 frames a second.
+- **Hardware decoding of VP9 and AV1, and all hardware encoding.** These are still done in software. The cameras
+  give 640×480 only.
 - **A tablet's layout on an iPad.** Android is laid out as on a phone there, sharp and filling the screen.
 - **Google apps and Play services.** This is AOSP. Apps that need them will not run.
 - **Apps with heavy native code are slow**: an app's own native libraries are interpreted, now about twice as fast
@@ -125,25 +126,25 @@ Read more in the documentation:
 
 ## Measured
 
-On an iPhone 15 Pro unless noted. The running record, with every measurement, is [`results/G0.md`](results/G0.md)
+Version 1.25, on an iPhone 14 (iOS 17.3.1) unless noted. The running record, with every measurement, is [`results/G0.md`](results/G0.md)
 (in Chinese).
 
 | | |
 | --- | --- |
-| Boot to the Android launcher | about 8 s; about 10 s with the media services |
-| The same on an iPhone 17 Pro | 9.5–10.9 s; about 17 s the first time after installing |
-| Memory footprint | about 2.4–2.6 GB |
-| App download | 1.07 GB |
+| Boot to the Android launcher | 7.2 s (median of five starts); 8.4 s when iOS no longer holds the app's files in memory |
+| The same on an iPhone 17 Pro with 24 apps | 6.8 s; about 17 s the first time after updating from an old version |
+| Memory footprint | 2.5 GB; 2.7 GB on the iPhone 17 Pro with 24 apps |
+| App download | 1.28 GB |
 | A finger kept moving on a list | 58–60 frames a second; with 120 Hz on, 111–120 (iPhone 17 Pro) |
-| Playing a 1280×720 H.264 video | 30 frames a second, in step with the clock |
+| Playing H.264 and HEVC video (hardware decoding) | about 29 frames a second, at 1080p and at 4K |
 | Translated modules | about 1,230, in 12 frameworks |
 | Apps that open, of 104 installed from APK | 88 |
 
 ## Requirements
 
 - iOS 17 or later, on an iPhone or iPad with at least 6 GB of memory. Tested on iPhone 14 (iOS 17), iPhone 15 Pro, iPhone 17 Pro and iPad Air (M3).
-- Android needs about 2.3–2.6 GB of memory, more than an iPhone 11 gives one app.
-- The newer the phone, the faster it runs: Android starts in about 7 seconds on an iPhone 17 Pro, about 8 on an iPhone 15 Pro, and 9 to 13 on an iPhone 14.
+- Android needs about 2.5–2.7 GB of memory, more than an iPhone 11 gives one app.
+- Start times: 6.8 seconds on an iPhone 17 Pro and 7.2 on an iPhone 14, both with 1.25; the iPhone 15 Pro was last measured at about 8 seconds, on an earlier version.
 - The [releases](https://github.com/atomsprout/nestvane/releases) carry an IPA with no signature. You sign it
   with your own Apple developer identity; [docs/installing.md](docs/installing.md) says how, and which
   sideloading tools there are. Nestvane is not on the App Store.
