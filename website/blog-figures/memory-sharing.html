@@ -1,0 +1,19 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="base.css"><style>body{width:1200px;font-family:-apple-system,"Helvetica Neue",sans-serif}.cell{font-size:14.5px}</style>
+<style>.wrap{display:grid;grid-template-columns:1fr 1fr;gap:40px}.h{font-size:22px;font-weight:700;margin-bottom:14px}
+.col{display:flex;flex-direction:column;gap:6px}.cell{height:38px;border-radius:7px;font-size:15.5px;display:flex;align-items:center;justify-content:center}
+.ro{background:#ffd9a8}.rw{background:#ffb8a0}.no{background:#f1ece2;color:#a4967e}.sh{background:#d9480f;color:#fff}.own{background:#fff;border:1.5px solid #d9480f;color:#d9480f}
+.three{display:grid;grid-template-columns:1fr 60px 1fr;gap:0 8px;align-items:start}.mid{display:flex;flex-direction:column;gap:6px}.mid div{height:38px;display:flex;align-items:center;justify-content:center;color:#b3a48c;font-size:20px}
+.cap{font-size:15.5px;color:#7a6a55;text-align:center;margin-bottom:8px}.p{font-size:17px;line-height:1.6;color:#4a3f31;margin-top:14px}
+.four{display:grid;grid-template-columns:1fr 1fr 1fr;gap:0 10px}</style>
+<div class="pad"><h1>Where an Android process’s memory is</h1><p class="sub">One table per process, one entry per MiB: an Android address plus its entry’s offset is the real address on the iPhone</p>
+<div class="wrap"><div><div class="h">One process: 39 bits of address, cut into 1 MiB chunks</div>
+<div class="three"><div><div class="cap">What Android sees</div><div class="col"><div class="cell ro">Code and read-only data</div><div class="cell no">Never used</div><div class="cell rw">Heap</div><div class="cell no">Never used</div><div class="cell rw">A thread’s stack</div></div></div>
+<div><div class="cap">&nbsp;</div><div class="mid"><div>→</div><div>✕</div><div>→</div><div>✕</div><div>→</div></div></div>
+<div><div class="cap">Memory on the iPhone</div><div class="col"><div class="cell ro">1 MiB</div><div class="cell no">points where any access faults</div><div class="cell rw">1 MiB</div><div class="cell no">points where any access faults</div><div class="cell rw">1 MiB</div></div></div></div>
+<p class="p">A chunk never used takes no memory. An access there faults, and the faulting address still tells which Android address was meant, so the Linux layer can give memory or report the program’s own error.</p></div>
+<div><div class="h">fork: every app process is a copy of zygote</div>
+<div class="four"><div><div class="cap">zygote’s table</div><div class="col"><div class="cell ro">read-only</div><div class="cell ro">read-only</div><div class="cell rw">writable</div><div class="cell rw">writable</div></div></div>
+<div><div class="cap">Memory on the iPhone</div><div class="col"><div class="cell sh">one copy, shared</div><div class="cell sh">one copy, shared</div><div class="cell own">one each</div><div class="cell own">one each</div></div></div>
+<div><div class="cap">The app’s table</div><div class="col"><div class="cell ro">read-only</div><div class="cell ro">read-only</div><div class="cell rw">writable</div><div class="cell rw">writable</div></div></div></div>
+<p class="p">Before 1.20 every app process took all of its 1.1 to 1.3 GB of address space for itself. Since 1.20 read-only chunks are shared between parent and child, and since 1.23 read-only anonymous memory too. Writable chunks are still one each, a page being copied only when it is written.</p></div></div>
+<p class="note">From docs/architecture.md and the record of 1.20 and 1.23 in results/G0.md.</p></div>

@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="base.css"><style>body{width:1200px;font-family:-apple-system,"Helvetica Neue",sans-serif}</style>
+<style>.bar{display:grid;grid-template-columns:400px 1fr 150px;align-items:center;gap:0 18px;margin-bottom:14px}
+.name{font-size:19px;text-align:right;line-height:1.35}.name small{display:block;color:#8a7a66;font-size:15px}
+.track{height:40px;background:#fff3d6;border-radius:8px}.fill{height:100%;border-radius:8px;background:#d9480f}.fill.g{background:#b9b0a2}.val{font-size:23px;font-weight:700;font-variant-numeric:tabular-nums}</style>
+<div class="pad"><h1>A cold start: after iOS has dropped the app’s files from memory</h1><p class="sub">After an update, a restart of the phone, or the phone being busy with something else. A start then reads about 1.4 GB from storage</p>
+<div class="bar"><div class="name">No reading ahead at all</div><div class="track"><div class="fill g" style="width:100%"></div></div><div class="val">12.4 s</div></div>
+<div class="bar"><div class="name">1.23: a few threads, each reading one range<small>Android’s own data is not read</small></div><div class="track"><div class="fill g" style="width:82%"></div></div><div class="val">9.8–10.5 s</div></div>
+<div class="bar"><div class="name">1.24: read in the order the last start needed it<small>code, system files and Android’s data, beginning in main()</small></div><div class="track"><div class="fill" style="width:69%"></div></div><div class="val">8.3–8.8 s</div></div>
+<div class="bar"><div class="name">1.25: a cold start</div><div class="track"><div class="fill" style="width:68%"></div></div><div class="val">8.4 s</div></div>
+<div class="bar"><div class="name">1.25: the files still in memory (a warm start)</div><div class="track"><div class="fill" style="width:58.2%"></div></div><div class="val">7.2 s</div></div>
+<p class="note">iPhone 14; from the record in results/G0.md. Two things that did not help: asking the system to read ranges ahead (11.4 to 13.8 s), and more threads (the limit is the storage).</p></div>
