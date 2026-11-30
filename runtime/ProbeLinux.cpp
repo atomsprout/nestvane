@@ -8361,6 +8361,30 @@ bool ProbeLinux::execProcess(Machine& machine) {
         auto image = loadDynamicELF(executableBytes, interpreter->contents(), executablePath, interpreterPath,
                                     std::move(arguments), userId());
         image.startup->argv0 = argv.empty() ? std::string{} : argv.front();
+        // A program with no translation was built by someone else, and may keep values in x25-x28 across a
+        // setjmp, which Android's own does not save (fixtures/android17-setjmp.S): it gets a setjmp that
+        // does, ahead of the C library's. A translated program started from one does not keep it.
+        {
+            constexpr std::string_view setjmpLibrary = "/system/lib64/libnestvane-setjmp.so";
+            const bool wanted = !native::moduleFor(executableBytes) && find(std::string(setjmpLibrary), 0);
+            auto preload = std::ranges::find_if(environment, [](const std::string& entry) { return entry.starts_with("LD_PRELOAD="); });
+            if (wanted || preload != environment.end()) {
+                std::string kept;
+                if (preload != environment.end()) {
+                    std::string_view rest = std::string_view(*preload).substr(sizeof("LD_PRELOAD=") - 1);
+                    while (!rest.empty()) {
+                        const auto end = rest.find_first_of(": ");
+                        const auto item = rest.substr(0, end);
+                        if (!item.empty() && item != setjmpLibrary) kept += (kept.empty() ? "" : ":") + std::string(item);
+                        rest = end == std::string_view::npos ? std::string_view{} : rest.substr(end + 1);
+                    }
+                }
+                if (wanted) kept = std::string(setjmpLibrary) + (kept.empty() ? "" : ":") + kept;
+                if (preload == environment.end()) environment.push_back("LD_PRELOAD=" + kept);
+                else if (kept.empty()) environment.erase(preload);
+                else *preload = "LD_PRELOAD=" + kept;
+            }
+        }
         image.startup->environment = std::move(environment);
         image.startup->credentials = std::array<uint64_t, 4>{current->process->userIds[0], userId(),
                                                              current->process->groupIds[0], groupId()};

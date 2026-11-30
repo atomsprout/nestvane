@@ -34,4 +34,8 @@ if [[ -f "$root/system/bin/cmd" ]]; then
     tools/build-phone-permissions.sh "$root"
     tools/build-viewer.sh "$root"
     tools/add-store-apps.sh "$root"
+    # setjmp and longjmp that keep x25-x28, for programs Android was not built with (fixtures/android17-setjmp.S).
+    xcrun clang --target=aarch64-linux-android -c fixtures/android17-setjmp.S -o generated/android17-setjmp.o
+    ld.lld -m aarch64elf -shared -soname libnestvane-setjmp.so -z max-page-size=16384 --hash-style=both \
+        generated/android17-setjmp.o -o "$root/system/lib64/libnestvane-setjmp.so"
 fi
