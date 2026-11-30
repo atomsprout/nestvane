@@ -371,7 +371,14 @@ uint64_t protect(Machine& machine, uint64_t start, uint64_t count, uint64_t prot
         }
         if (!allowsBacking(machine, start, end, needed, memoryLimit)) return noMemory;
     }
-    changeRange(machine, start, end, guestFlags(prot), {}, sparseBacking);
+    // Android's linker makes the relro of a program it did not load read-only, rounding to whole 16 KiB
+    // pages; in a program laid out for 4 KiB pages that takes in code or data. Those pages keep what
+    // they were loaded with, as the relro of Android's own 16 KiB compatibility mode stays executable.
+    unsigned compat = 0;
+    for (const auto& segment : machine.segments)
+        if (segment.compatFlags && segment.address < end && start < segment.address + segment.mappedSize())
+            compat |= segment.compatFlags;
+    changeRange(machine, start, end, guestFlags(prot) | compat, {}, sparseBacking);
     return 0;
 }
 
@@ -5156,19 +5163,33 @@ uint64_t ProbeLinux::readDirectory(Machine& machine, const Descriptor& fd) const
         entries.emplace("kmsg", 2);
     }
     if (fd.path == "/dev/input" && guestTouch) entries.emplace("event0", 2); // DT_CHR
+    // The position after an entry is a number made from its name, and entries come in the order of
+    // those numbers, as on Linux: a program that removes what it has read (rm -r) and reads on skips
+    // nothing, which a count of entries read would.
+    const auto position = [&](const std::string& name) -> uint64_t {
+        if (name == ".") return 1;
+        if (name == "..") return 2;
+        return std::max<uint64_t>(std::hash<std::string>{}(prefix + name) & 0x7fff'ffff'ffff'ffff, 3);
+    };
+    std::vector<std::tuple<uint64_t, const std::string*, uint8_t>> ordered;
+    ordered.reserve(entries.size());
+    for (const auto& [name, type] : entries) ordered.emplace_back(position(name), &name, type);
+    std::sort(ordered.begin(), ordered.end());
+    auto item = std::upper_bound(ordered.begin(), ordered.end(), *fd.offset,
+                                 [](uint64_t offset, const auto& entry) { return offset < std::get<0>(entry); });
+    if (item == ordered.end()) return 0;
     uint64_t index = *fd.offset;
-    if (index >= entries.size()) return 0;
-    auto item = std::next(entries.begin(), index);
     std::vector<uint8_t> buffer;
-    for (; item != entries.end(); ++item) {
-        const auto& [name, type] = *item;
+    for (; item != ordered.end(); ++item) {
+        const auto& name = *std::get<1>(*item);
+        const auto type = std::get<2>(*item);
         const uint16_t recordSize = (20 + name.size() + 7) & ~uint16_t{7};
         if (buffer.size() + recordSize > x[2]) break;
         const auto start = buffer.size();
         buffer.resize(start + recordSize);
         auto* record = buffer.data() + start;
         const uint64_t inode = std::hash<std::string>{}(prefix + name) | 1;
-        const uint64_t next = ++index;
+        const uint64_t next = index = std::get<0>(*item);
         std::memcpy(record, &inode, 8);
         std::memcpy(record + 8, &next, 8);
         std::memcpy(record + 16, &recordSize, 2);
@@ -7968,7 +7989,8 @@ uint64_t ProbeLinux::updateTimes(Machine& machine) {
             if (dataPath(backing) && !canAccessParent(backing, false)) return uint64_t(-13);
             entry = find(backing, 0);
             if (entry) entry->visiblePath = *logical;
-            else if (links.contains(backing)) return uint64_t(-95);
+            // A symbolic link keeps no times of its own here; setting them (tar and dpkg do) succeeds.
+            else if (links.contains(backing)) return 0;
         }
     }
     if (!entry) return uint64_t(-2);
@@ -8241,22 +8263,51 @@ bool ProbeLinux::execProcess(Machine& machine) {
         return entry.first != currentTid && entry.second.process == current->process && entry.second.wait != Wait::exited;
     });
     if (hasSiblings) return false;
-    const auto resolved = followLinks(absolutePath(*filename));
-    if (!resolved) { x[0] = uint64_t(-40); return true; }
-    const auto& executablePath = *resolved;
-    const auto file = find(backingPath(executablePath), 0);
-    if (!file) { x[0] = uint64_t(-2); return true; }
-    // A program in /data is one of the files the kernel layer writes (an app's native libraries
-    // directory has some, which apps such as KernelSU's Manager run): it runs when it may be executed.
-    const bool dataProgram = file->node == Node::temporary && file->temporary && file->path.starts_with("/data/");
-    if ((file->node != Node::regular && !dataProgram) || file->snapshot ||
-        (dataProgram && !(file->temporary->mode & 0111)) ||
-        (!file->path.starts_with("/data/") && file->path.find("/bin/") == std::string::npos)) {
-        x[0] = uint64_t(-13);
-        return true;
-    }
-    if (const auto* mount = mountFor(executablePath); mount && (mount->flags & 8)) {
-        x[0] = uint64_t(-13); return true;
+    // A script that starts with "#!" runs its interpreter, with the script's path among its arguments
+    // (Termux's packages have many); an interpreter may itself be such a script, up to four deep.
+    std::string requested = *filename, executablePath;
+    std::vector<std::string> scriptPrefix;  // what goes before the original argv[1...]
+    std::optional<Descriptor> file;
+    bool dataProgram = false;
+    for (int depth = 0;; ++depth) {
+        const auto resolved = followLinks(absolutePath(requested));
+        if (!resolved) { x[0] = uint64_t(-40); return true; }
+        executablePath = *resolved;
+        file = find(backingPath(executablePath), 0);
+        if (!file) { x[0] = uint64_t(-2); return true; }
+        // A program in /data is one of the files the kernel layer writes (an app's native libraries
+        // directory has some, which apps such as KernelSU's Manager run): it runs when it may be executed.
+        dataProgram = file->node == Node::temporary && file->temporary && file->path.starts_with("/data/");
+        if ((file->node != Node::regular && !dataProgram) || file->snapshot ||
+            (dataProgram && !(file->temporary->mode & 0111)) ||
+            (!file->path.starts_with("/data/") && file->path.find("/bin/") == std::string::npos)) {
+            x[0] = uint64_t(-13);
+            return true;
+        }
+        if (const auto* mount = mountFor(executablePath); mount && (mount->flags & 8)) {
+            x[0] = uint64_t(-13); return true;
+        }
+        const auto head = dataProgram
+            ? std::span<const uint8_t>(file->temporary->storage->pages).first(std::min<size_t>(file->temporary->storage->size, 256))
+            : file->contents().first(std::min<size_t>(file->contents().size(), 256));
+        if (head.size() < 2 || head[0] != '#' || head[1] != '!') break;
+        if (depth == 4) { x[0] = uint64_t(-40); return true; }
+        std::string line(reinterpret_cast<const char*>(head.data()) + 2, head.size() - 2);
+        line = line.substr(0, line.find('\n'));
+        const auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
+        while (!line.empty() && blank(line.front())) line.erase(line.begin());
+        while (!line.empty() && blank(line.back())) line.pop_back();
+        if (line.empty()) { x[0] = uint64_t(-8); return true; }
+        const auto split = std::find_if(line.begin(), line.end(), blank);
+        std::string interpreterName(line.begin(), split), option(split, line.end());
+        while (!option.empty() && blank(option.front())) option.erase(option.begin());
+        // Linux passes everything after the interpreter's name as one argument.
+        std::vector<std::string> prefix{interpreterName};
+        if (!option.empty()) prefix.push_back(option);
+        prefix.push_back(requested);
+        if (!scriptPrefix.empty()) prefix.insert(prefix.end(), std::next(scriptPrefix.begin()), scriptPrefix.end());
+        scriptPrefix = std::move(prefix);
+        requested = interpreterName;
     }
     const auto strings = [&](uint64_t vector, std::vector<std::string>& output) -> uint64_t {
         if (!vector) return 0;
@@ -8273,6 +8324,10 @@ bool ProbeLinux::execProcess(Machine& machine) {
     std::vector<std::string> argv, environment;
     if (auto error = strings(x[1], argv)) { x[0] = error; return true; }
     if (auto error = strings(x[2], environment)) { x[0] = error; return true; }
+    if (!scriptPrefix.empty()) {
+        if (!argv.empty()) scriptPrefix.insert(scriptPrefix.end(), std::next(argv.begin()), argv.end());
+        argv = std::move(scriptPrefix);
+    }
     try {
         const auto executableBytes = dataProgram
             ? std::span<const uint8_t>(file->temporary->storage->pages).first(file->temporary->storage->size)
@@ -10093,16 +10148,21 @@ bool ProbeLinux::deliverMemoryFault(Machine& machine) {
     // An access error away from the first pages, which ART uses for its null checks, is rare and often
     // the start of an app's crash: say where, and what the mapping allows, a few times a run.
     static unsigned accessErrorsLogged = 0;
-    if (mapped && address >= 0x10000 && accessErrorsLogged < 48 && androidLogObserver) {
+    // So is any fault of a program an app brought (Termux's), which Android's crash reporter does not see.
+    const bool appProgram = current->process->executable.starts_with("/data/");
+    if ((mapped || appProgram) && (address >= 0x10000 || appProgram) && accessErrorsLogged < 48 && androidLogObserver) {
         ++accessErrorsLogged;
         const auto segment = std::ranges::find_if(machine.segments, [&](const Segment& candidate) {
             return address >= candidate.address && address - candidate.address < candidate.mappedSize();
         });
         std::ostringstream event;
-        event << "Nestvane: SIGSEGV access error in pid " << current->process->id << " tid " << currentTid << std::hex
-              << ": PC=0x" << machine.cpu.pc << " address=0x" << address << " mapping 0x" << segment->address << "+0x"
-              << segment->mappedSize() << " flags " << segment->flags << " accessible 0x" << segment->accessibleSize()
-              << (segment->anonymous ? " anonymous" : "") << (segment->shared ? " shared" : "");
+        event << "Nestvane: SIGSEGV " << (mapped ? "access error" : "at an unmapped address") << " in pid "
+              << current->process->id << " tid " << currentTid << " (" << current->process->executable << ")" << std::hex
+              << ": PC=0x" << machine.cpu.pc << " LR=0x" << machine.cpu.x[30] << " address=0x" << address;
+        if (segment != machine.segments.end())
+            event << " mapping 0x" << segment->address << "+0x" << segment->mappedSize() << " flags " << segment->flags
+                  << " accessible 0x" << segment->accessibleSize() << (segment->anonymous ? " anonymous" : "")
+                  << (segment->shared ? " shared" : "");
         androidLogObserver(event.str());
     }
     if (installSignalFrame(machine, sigSegv, std::bit_cast<SignalWords>(info), address)) return true;
@@ -12889,7 +12949,11 @@ bool ProbeLinux::syscall(Machine& machine) {
             else if (descriptor->second.pty) x[0] = ptyIoctl(machine, descriptor->second);
             else if (descriptor->second.node == Node::ashmem) x[0] = ashmemIoctl(machine, descriptor->second);
             else if (descriptor->second.node == Node::graphicsAddressSpace) x[0] = graphicsAddressIoctl(machine, descriptor->second);
-            else if (x[1] == 0x5401) x[0] = uint64_t(-25); // TCGETS on a non-terminal.
+            // A terminal's requests (TCGETS, TIOCGPGRP, TIOCSCTTY...) on something that is not one: a
+            // shell asks them of every descriptor it is given (Termux's bash of a pipe, as it starts).
+            // (FIONREAD, FIONBIO, FIOCLEX and FIONCLEX share the range and are not a terminal's.)
+            else if ((x[1] & 0xffff'ff00) == 0x5400 && x[1] != 0x541b && x[1] != 0x5421 && x[1] != 0x5450 &&
+                     x[1] != 0x5451) x[0] = uint64_t(-25);
             else if (descriptor->second.binder) {
                 const auto result = binderIoctl(machine, descriptor->second);
                 if (result == uint64_t(-11) && x[1] == 0xc0306201 && !(descriptor->second.effectiveFlags() & 0x800)) {
@@ -14088,6 +14152,10 @@ bool ProbeLinux::syscall(Machine& machine) {
             if (x[0] == 21) { x[0] = current->seccomp ? 2 : 0; break; } // PR_GET_SECCOMP
             // PR_PAC_SET/GET_ENABLED_KEYS: there is no pointer authentication here, as on a kernel without it.
             if (x[0] == 60 || x[0] == 61) { x[0] = invalid; break; }
+            // PR_SET_MM: where the kernel says a process's arguments and environment are, which programs
+            // move to give themselves a longer title (Termux's coreutils). It needs CAP_SYS_RESOURCE on
+            // Linux, and the title stays what it was; programs carry on when they are refused.
+            if (x[0] == 35) { x[0] = uint64_t(-1); break; }
             if (x[0] == 22) { x[0] = x[1] == 2 ? installSeccomp(machine, x[2]) : invalid; break; }
             if (x[0] == 38 || x[0] == 39) { // PR_SET/GET_NO_NEW_PRIVS
                 const bool set = x[0] == 38;

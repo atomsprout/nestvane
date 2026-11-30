@@ -217,22 +217,19 @@ microG 是 Google 服务的开源替代，用户自己装。它要冒充 Google 
 - [ ] 一个要 Google 服务的应用能用（先试推送或登录；设备注册会向 Google 发设备信息，等用户定）：1.26 没试，移到以后
 - [x] 发版前：开机检查用和基线一样的 8 个应用（测试装的 5 个先卸掉）：7341 毫秒，基线 7218，慢 1.7%，算持平，不记为基线；回归 25/25，没有后台应用被结束；发布构建上装回 microG，自检照样通过；iPad Air 上装了
 
-## 1.27 Termux：4 KB 页的程序；内置 F-Droid、microG 和 Aurora Store（约 2–3 天）
+## 1.27 内置应用商店（已发布，2026-11-30）
 
-- [ ] 内置 microG（用户 2026-11-30 定）：把 microG 的 Services 和 Companion（Apache 2.0，从 microG 自己的仓库取，核对哈希）放进系统分区，签名伪装权限预先给好，用户不用自己下载、安装、授权。默认关：Nestvane 的 iOS 设置里加开关，关着时两个包停用，不占内存、不影响开机、不联系 Google；设备注册仍由用户在 microG 里自己打开。不用重建 Android。随包附上 microG 的许可和来源
-- [ ] Aurora Store 和 microG 一起内置（用户 2026-11-30 定）：同一个开关，默认关，打开后两样都在。Aurora 是 GPL-3.0：从 F-Droid 取官方构建、核对哈希，随包附许可，发布说明写明源码在哪。它走的是 Google Play 的非公开接口，用 Google 账号登录有被 Google 限制的可能，发布说明里写上；匿名登录也能用
+Termux 挪到 1.28（用户 2026-11-30 定）；为它做的几处通用修复跟 1.27 一起发，见下。
+
+- [x] 内置 F-Droid，默认打开（用户 2026-11-30 定）：官方构建 2.0.3（GPL-3.0，`tools/add-store-apps.sh` 从 F-Droid 取、核对哈希），在 `/product/app/FDroid`。原计划带上特权扩展，但 F-Droid 2.0 已经不用它了（代码里只剩从它迁走的部分，也不申请 `INSTALL_PACKAGES`），所以只带 F-Droid：新装一个应用 Android 问一次，它装的应用更新不用问；开机后 `fixtures/android17-stores.sh` 给它“安装未知应用”。iPad Air 上目录加载出来，认出已装应用的 7 个更新
+- [x] 内置 microG（Services、Companion 0.3.18）和 Aurora Store 4.8.4，同一个开关，默认关（用户 2026-11-30 定）：在 `/product/app/MicroGServices`、`MicroGCompanion`、`AuroraStore`；开关关着时运行时把它们从客体的根里拿掉（`NESTVANE_GOOGLE_SERVICES`），不占内存、不影响开机、不联系 Google，Android 把它们连数据一起移除；打开后开机时自动授予签名伪装。iPad Air 上打开开关后 microG 自检签名几项全过（`results/microg-bundled-ipad.png`），关掉再开机两个包都不在了
+- [x] 打开或关掉开关前先提示：打开时说明 microG 和 Aurora 不是 Google 的、设备注册和登录会把设备信息发给 Google、Google 可能限制这样用的账号，建议用不常用的账号或在 Aurora 里匿名登录；关掉时说明会连数据（包括登录的账号）一起移除，从 Aurora 装的应用留着。设置里新的“App stores”一节，脚注常驻同样的建议（iPad Air 上截图看过；弹窗没有在手机上手点过）
 - [x] 签名缺权限时直接说（用户 2026-11-30 定）：网友反馈 1.26 “启动不起来”，诊断里 iOS 给的地址上限只有 16.5 GB（带扩展虚拟寻址时是 67.6 GB），翻译后的代码用不了，全部解释执行，zygote 预加载到第 440 秒才开始。现在每次打开 App 时地址上限不到 32 GB 就弹出提示：缺哪两项能力、要付费账号，“How to Sign”打开 docs/installing.md；Android 照样启动。`NESTVANE_TEST_SMALL_ADDRESS_SPACE=1` 假装缺权限，iPhone 14 上看过（`results/signing-alert-iphone14.png`），正常签名时不弹
-- [ ] 打开 microG 和 Aurora 的开关时先提示，用户确认后才打开（用户 2026-11-30 定）。草稿，按 App 的语言显示：
-  - 标题：“打开 Google 服务（microG 和 Aurora Store）？”
-  - 正文：“microG 是 Google 服务的开源替代，Aurora Store 用来从 Google Play 装应用，两者都不是 Google 的官方应用。在 microG 里打开设备注册或登录账号后，设备信息会发给 Google；Aurora 用的是 Google Play 的非公开接口，Google 可能限制这样使用的账号。建议用一个不常用的 Google 账号，或者在 Aurora 里匿名登录。随时可以在这里关掉。”
-  - 按钮：“打开”和“取消”。开关下面常驻一行小字：“建议用不常用的 Google 账号”
-- [ ] 内置 F-Droid（用户 2026-11-30 定，默认打开）：官方构建（GPL-3.0），从 F-Droid 取、核对哈希，随包附许可、发布说明写明源码；连它的特权扩展（F-Droid Privileged Extension）一起放进系统分区，装应用和自动更新不用每次确认。不联系 Google，不需要账号。不常驻后台，开机检查时它也在
-- [ ] 内置 microG 的验收：开关关着时开机按 5% 的规则检查（和 1.26 同样的 8 个应用）；打开后自检通过、能登录 Google 账号（1.26 在 iPhone 17 Pro 上手动装的已登录成功），Aurora 能用这个账号登录并装上一个应用；F-Droid 默认在桌面上，装一个应用不用确认、能自动更新；打开开关时先出提示；记下安装包多大、打开后多占多少内存
+- [x] 为 Termux 做的通用修复：加载器接受按 4 KB 页排的程序（偏移和地址只按 4 KB 对齐，两个段落在同一个 16 KB 页里时合成一个、权限取并集，mprotect 不拿走这样的页加载时的权限）；`#!` 脚本运行它的解释器；`getdents` 按名字的位置续读，`rm -r` 边读边删不再漏文件（Termux 第一次失败后删不掉旧文件、`pm clear` 也清不干净就是这个）；非终端上的终端请求（`TIOCGPGRP` 等）回 ENOTTY，以前进程被挂起；`PR_SET_MM` 回 EPERM；给符号链接设时间成功；应用自带的程序出错时记下 PC 和 LR
+- [x] 发版前：开机检查（iPad Air，iPhone 14 用户在用）、回归
+- 没做：通过内置的 microG 登录 Google 账号、Aurora 用这个账号装应用（1.26 手动装的 microG 在 iPhone 17 Pro 上登录成功过）；开关打开后多占的内存没有单独量（1.26 量的是约 0.17 GB）
 
-- [ ] Termux：基础包已能解压（应用能建符号链接了），里面的程序按 4 KB 页对齐，加载器拒绝（“overlapping ELF segments”）。要让加载器接受 4 KB 对齐的程序，并让 Android 的链接器对这类库用 16 KB 兼容方式加载；之后试 `pkg install python`
-- [ ] 验收：Termux 第一次打开能装完基础包，进到命令行；`pkg install python` 装上，跑一段 Python；记下多快
-
-## 1.28 探索：不要付费账号（软件 MMU，约 2–3 天，先量）
+## 1.28 Termux；探索不要付费账号（软件 MMU）（约 3–5 天）
 
 用户 2026-11-30 定：同类项目做到了不靠付费账号，重新评估。2026-11-24 量过一次，结论是照当时的设计不可行（不带两项能力时可访问的地址只有 5–6 GiB，到桌面要约 34 GiB；软件 MMU 的两级页表在访存密的代码上慢约 1.27 倍），见 `results/G0.md` 的“先量 2.0”和 PLAN.md 的“待办：软件 MMU”。这次只量、做原型，不改发布的代码；做得到就排成 2.0（付费账号照样走现在的快路，免费签名走新路），做不到写清楚卡在哪。
 
@@ -241,6 +238,8 @@ microG 是 Google 服务的开源替代，用户自己装。它要冒充 Google 
 - [ ] 到桌面要的每一块怎么压进去：翻译后的代码约 2.6 GB、代码跳转表约 3.3 GiB（只占地址）、系统镜像的映射约 1.5 GB、每个客体进程各一份的地址（几十个进程）；所有进程共用一个内存池、每进程一张页表时一共要多少
 - [ ] 慢多少：按页查表的访问序列做一个小原型（Mac 上的基准，再到 iPhone 14 上跑一段翻译后的代码），和现在按 1 MiB 查平表比
 - [ ] 验收：一张表和一个结论写进 `results/G0.md`（能不能做、开机估计多久、多久做完）；由用户定做不做 2.0
+- [ ] Termux（从 1.27 挪来，用户 2026-11-30 定）：1.27 修好的部分见 1.27 一节，第二阶段的脚本现在能跑起来。卡在：Termux 的 bash 从嵌套函数 `return` 后崩溃（`execute_shell_function` 里 x27 是 0）。原因是 Nestvane 的 Android 把 x25–x28 留给运行时，`setjmp`/`longjmp` 不存也不恢复它们（`experiments/aosp/patch.py`），而别处编的程序会在那里放自己的值。已写好的修法在分支 `termux-setjmp`：一个自带完整 `setjmp`/`longjmp` 的小库（`fixtures/android17-setjmp.S`），内核层 exec 没有翻译的程序时把它放进 `LD_PRELOAD`。还没在设备上试。之后：`/dev/tty` 和控制终端（现在 Termux 提示没有作业控制）、给符号链接改属主（tar 报错）、`pkg install python`
+- [ ] Termux 的验收：第一次打开能装完基础包，进到命令行；`pkg install python` 装上，跑一段 Python；记下多快。应用进程里没有翻译的库若用 x25–x28 又用 `setjmp`，也是同一个问题，那里没有经过 exec，要另想办法
 
 ## 1.29 自带大型原生库的应用稳定打开（约 1–2 天）
 

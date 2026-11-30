@@ -209,6 +209,7 @@ ELFImage readELF(std::span<const uint8_t> elf, uint64_t bias, ImageKind kind) {
     }
     ELFImage object{{entry + bias, {}, std::nullopt}, 0, phsize, phnum, {}};
     auto& image = object.image;
+    std::vector<std::pair<uint64_t, uint64_t>> extents;  // each load segment as the file gives it
     for (unsigned i = 0; i < phnum; ++i) {
         size_t header = phoff + i * phsize;
         unsigned type = field<uint32_t>(elf, header);
@@ -247,26 +248,48 @@ ELFImage readELF(std::span<const uint8_t> elf, uint64_t bias, ImageKind kind) {
             phbytes <= filesz - (phoff - offset)) {
             object.programHeaders = address + (phoff - offset);
         }
-        for (const auto& segment : image.segments) {
-            if (address < segment.address + segment.bytes.size() && segment.address < address + memsz) {
+        for (const auto& [start, length] : extents) {
+            if (address < start + length && start < address + memsz) {
                 throw std::runtime_error("overlapping ELF segments");
             }
         }
+        extents.emplace_back(address, memsz);
         if (kind != ImageKind::staticExecutable) {
+            // The segment's bytes are copied, so a file laid out for 4 KiB pages (Termux's programs, most
+            // built before Android 15) loads too: its offsets agree with its addresses only modulo 4 KiB.
+            // What the file has before the segment in its first page is copied as the kernel would map it.
+            constexpr uint64_t smallPage = 4096;
             const uint64_t prefix = address % pageSize;
-            if (offset % pageSize != prefix || offset < prefix ||
-                address + memsz > UINT64_MAX - (pageSize - 1)) {
+            if (offset % smallPage != address % smallPage || address + memsz > UINT64_MAX - (pageSize - 1)) {
                 throw std::runtime_error("invalid dynamic ELF page alignment");
             }
-            address -= prefix;
-            offset -= prefix;
-            filesz += prefix;
-            memsz = (memsz + prefix + pageSize - 1) & ~(pageSize - 1);
+            const uint64_t before = std::min(prefix, offset);  // bytes of the file in the page before the segment
+            const uint64_t start = address - prefix;
+            const uint64_t end = (address + memsz + pageSize - 1) & ~(pageSize - 1);
+            // Two such segments can share a 16 KiB page. As in Android's 16 KiB compatibility mode they
+            // become one mapping with the permissions of both, each keeping its own content.
+            if (!image.segments.empty()) {
+                auto& last = image.segments.back();
+                const uint64_t lastEnd = last.address + last.bytes.size();
+                if (start < lastEnd && last.address <= start && end > lastEnd && !last.shared) {
+                    std::vector<uint8_t> joined(end - last.address);
+                    const uint64_t at = address - last.address;
+                    std::copy_n(last.bytes.data(), std::min<uint64_t>(last.bytes.size(), at), joined.data());
+                    std::copy_n(elf.data() + offset, filesz, joined.data() + at);
+                    last.bytes = DenseBytes(std::move(joined));
+                    last.flags |= flags;
+                    last.compatFlags = last.flags;
+                    continue;
+                }
+            }
             for (const auto& segment : image.segments) {
-                if (address < segment.address + segment.bytes.size() && segment.address < address + memsz) {
+                if (start < segment.address + segment.bytes.size() && segment.address < end) {
                     throw std::runtime_error("overlapping ELF page mappings");
                 }
             }
+            auto& segment = image.segments.emplace_back(Segment{start, std::vector<uint8_t>(end - start), flags});
+            std::copy_n(elf.data() + offset - before, filesz + before, segment.bytes.mutableData() + (prefix - before));
+            continue;
         }
         auto& segment = image.segments.emplace_back(Segment{address, std::vector<uint8_t>(memsz), flags});
         std::copy_n(elf.data() + offset, filesz, segment.bytes.mutableData());

@@ -504,6 +504,8 @@ uint64_t HighestAddress() {
 // the overlay in fixtures/overlay-framework lifts its default of 60. NESTVANE_DISPLAY_HZ, when the app
 // was launched with it, overrides both; Android reads the rate once, as it starts.
 static NSString* const Display120HzKey = @"Display120Hz";
+// Whether microG and Aurora Store are in Android (tools/add-store-apps.sh, NESTVANE_GOOGLE_SERVICES).
+static NSString* const GoogleServicesKey = @"GoogleServices";
 // Built-in root: whether it is on (from the next start of Android), and each app's answer, kept as
 // RootGrantPrefix + package name. Apps are asked the first time they start su.
 static NSString* const RootEnabledKey = @"RootEnabled";
@@ -1148,6 +1150,7 @@ static void AskForRoot(NSString* name) {
 // The app's settings: what it is and which version, where Android's shared files are, and where to
 // find the people who make it. Reached from the More menu.
 @interface SettingsViewController : UITableViewController
+- (void)confirmGoogleServices:(UISwitch*)toggle;
 @end
 
 @implementation SettingsViewController {
@@ -1187,6 +1190,8 @@ static void AskForRoot(NSString* name) {
               arrayByAddingObjectsFromArray:(tablet ? @[@{@"symbol": @"rectangle.split.2x1", @"title": @"Tablet layout (experimental)",
                                                           @"detail": @"", @"url": @"", @"switch": TabletLayoutKey}] : @[])]
               arrayByAddingObject:row(@"folder", @"Shared files", @"Open in Files", files)]]},
+        @{@"title": @"App stores", @"footer": @"F-Droid, the store of free and open-source apps, is always there. Google services adds microG, an open-source stand-in for Google Play services, and Aurora Store, which installs apps from Google Play; neither is made by Google. A Google account you do not use for anything else is safest. Changes take effect the next time Android starts.",
+          @"rows": @[@{@"symbol": @"bag", @"title": @"Google services", @"detail": @"", @"url": @"", @"switch": GoogleServicesKey}]},
         @{@"title": @"Root", @"footer": RootFooter(),
           @"rows": [@[@{@"symbol": @"lock.open", @"title": @"Allow root", @"detail": @"", @"url": @"", @"switch": RootEnabledKey}]
               arrayByAddingObjectsFromArray:RootGrantRows()]},
@@ -1272,12 +1277,43 @@ static void AskForRoot(NSString* name) {
         UISwitch* toggle = [UISwitch new];
         toggle.on = [NSUserDefaults.standardUserDefaults boolForKey:key];
         toggle.accessibilityLabel = row[@"title"];
+        __weak SettingsViewController* owner = self;
         [toggle addAction:[UIAction actionWithHandler:^(UIAction* action) {
-            [NSUserDefaults.standardUserDefaults setBool:static_cast<UISwitch*>(action.sender).on forKey:key];
+            UISwitch* sender = static_cast<UISwitch*>(action.sender);
+            if ([key isEqualToString:GoogleServicesKey]) [owner confirmGoogleServices:sender];
+            else [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:key];
         }] forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = toggle;
     }
     return cell;
+}
+
+// Google services are turned on only once the person has read what they send to Google and what an
+// account used with them risks; turned off, they go from Android with their data.
+- (void)confirmGoogleServices:(UISwitch*)toggle {
+    const BOOL on = toggle.on;
+    UIAlertController* alert = on
+        ? [UIAlertController alertControllerWithTitle:@"Turn On Google Services?"
+              message:@"This adds microG and Aurora Store to Android. microG is an open-source stand-in for Google Play "
+                      @"services, and Aurora Store installs apps from Google Play; neither is made by Google.\n\n"
+                      @"Once you turn on device registration or sign in to a Google account in microG, details of this "
+                      @"device are sent to Google. Aurora Store uses Google Play in a way Google does not offer, and "
+                      @"Google may restrict an account used with it. Use a Google account you do not rely on, or sign in "
+                      @"to Aurora Store anonymously.\n\nYou can turn this off here at any time. It takes effect the "
+                      @"next time Android starts."
+              preferredStyle:UIAlertControllerStyleAlert]
+        : [UIAlertController alertControllerWithTitle:@"Turn Off Google Services?"
+              message:@"The next time Android starts, microG and Aurora Store are removed from it, with their data: a "
+                      @"Google account signed in to them is signed out. Apps installed from Aurora Store stay."
+              preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction*) {
+        [toggle setOn:!on animated:YES];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:on ? @"Turn On" : @"Turn Off" style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction*) {
+        [NSUserDefaults.standardUserDefaults setBool:on forKey:GoogleServicesKey];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -2180,6 +2216,7 @@ static bool ApkContent(NSData* data) {
             });
             // The rate Android composes at is fixed when it starts (GuestDisplayRate).
             setenv("NESTVANE_DISPLAY_HZ", @(GuestDisplayRate()).stringValue.UTF8String, 1);
+            setenv("NESTVANE_GOOGLE_SERVICES", [NSUserDefaults.standardUserDefaults boolForKey:GoogleServicesKey] ? "1" : "0", 1);
             // On an iPad the display has several times a phone's pixels. Android is told they are as
             // many times denser, so that its screens are laid out as on a phone and drawn sharp.
             // With the tablet layout chosen in the settings, the short side is 800 of Android's units

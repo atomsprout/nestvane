@@ -33,4 +33,5 @@ if [[ -f "$root/system/bin/cmd" ]]; then
     tools/build-rotation-watch.sh "$root"
     tools/build-phone-permissions.sh "$root"
     tools/build-viewer.sh "$root"
+    tools/add-store-apps.sh "$root"
 fi

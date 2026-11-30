@@ -1172,6 +1172,16 @@ DynamicReport probeInit(const std::string& directory, const std::string& databas
             const auto guestPath = "/" + entry.path().lexically_relative(root).generic_string();
             files.try_emplace(guestPath, entry.path(), size);
         }
+        // microG and Aurora Store (tools/add-store-apps.sh) are in Android only while the person has turned
+        // on Google services in the app's settings. Left out, Android removes them, with their data, as it
+        // does a system app that is gone; turned on again, they come back new.
+        if (const char* google = std::getenv("NESTVANE_GOOGLE_SERVICES"); !google || std::string_view(google) != "1") {
+            std::erase_if(files, [](const auto& file) {
+                return file.first.starts_with("/product/app/MicroGServices/") ||
+                       file.first.starts_with("/product/app/MicroGCompanion/") ||
+                       file.first.starts_with("/product/app/AuroraStore/");
+            });
+        }
         DynamicReport storage{true, {}};
         if (!databasePath.empty()) {
             constexpr auto dataProbe = "/system/bin/nestvane-guest-data";
@@ -1350,6 +1360,18 @@ service nestvane-rotation /system/bin/sh /system/etc/nestvane/rotation.sh
 
 on property:sys.boot_completed=1
     start nestvane-trim
+
+# What the app stores that come with Nestvane need (fixtures/android17-stores.sh), after every boot.
+on property:sys.boot_completed=1
+    start nestvane-stores
+
+service nestvane-stores /system/bin/sh /system/etc/nestvane/stores.sh
+    user root
+    group root
+    seclabel u:r:shell:s0
+    disabled
+    oneshot
+    stdio_to_kmsg
 
 # The guest keeps the host's time zone (NESTVANE_TIMEZONE, by way of the boot configuration): after
 # the saved properties are loaded, so that it is the host's that counts, and before anything reads it.

@@ -150,6 +150,8 @@ usage: build-overlays.sh <root>...   (needs the Android SDK build tools; signs w
 
 [`tools/build-overlays.sh`](../tools/build-overlays.sh) compiles the resource overlays under `fixtures/overlay-*` and puts them into the guest root as static overlays of the product partition; they change framework settings without rebuilding the framework (for example, the fixed network configuration).
 It also builds [`fixtures/home`](../fixtures/home), an app without code that gives the home screen its clock and its default layout, and [`fixtures/permissions`](../fixtures/permissions), an app without code that declares the permissions the framework does not (`FAKE_PACKAGE_SIGNATURE`).
+
+[`tools/add-store-apps.sh`](../tools/add-store-apps.sh) `<root>` puts the app stores into the product partition, as their publishers built them, each checked against a pinned SHA-256: F-Droid, and microG Services, microG Companion and Aurora Store, which the runtime leaves out of the guest unless the person has turned on Google services in the app's settings (`NESTVANE_GOOGLE_SERVICES=1`). [`fixtures/android17-stores.sh`](../fixtures/android17-stores.sh), run after each boot, lets F-Droid install apps and grants microG its signature. `tools/prepare-property-reader.sh` runs both.
 The SDK location is taken from `ANDROID_HOME`, or `~/Library/Android/sdk`.
 
 ## Step 6: translate the code and generate the Xcode project

@@ -237,6 +237,9 @@ struct Segment {
     unsigned maxProtection = 7; // Linux PROT bits permitted for this mapping.
     const uint8_t* imageView = nullptr; // Borrowed immutable root bytes, kept alive by the image loader.
     bool placed = false; // Shared storage that is mapped at this address of the guest address space.
+    // A program laid out for 4 KiB pages has segments of different permissions in one 16 KiB page; such a
+    // page keeps the permissions of all of them (ELF flags), whatever mprotect later asks.
+    unsigned compatFlags = 0;
 
     uint64_t mappedSize() const { return reservedSize ? reservedSize : bytes.size(); }
     uint64_t accessibleSize() const {

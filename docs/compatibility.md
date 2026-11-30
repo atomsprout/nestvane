@@ -44,7 +44,7 @@ to two minutes for the slow ones.
 | App | Version | Its own native libraries | Result |
 | --- | --- | --- | --- |
 | App Manager | 4.1.1 | 4 | Opens, and asks for a permission |
-| microG Services and Companion | 0.3.18 | 2 | From microG's own repository, installed by hand on 30 November 2026 on an iPhone 14, with 1.26: once granted "Spoof package signature" both pass microG's self-check. A Google account and push messages were not tried |
+| microG Services and Companion | 0.3.18 | 2 | From microG's own repository, installed by hand on 30 November 2026 on an iPhone 14, with 1.26: once granted "Spoof package signature" both pass microG's self-check. A Google account and push messages were not tried. Since 1.27 they come with the app, behind the Google services switch in its settings; with it on, both pass the self-check on an iPad Air with nothing more to do |
 | Aurora Store | 4.8.4 | 1 | Opens, at its welcome screen. Tried further on 30 November 2026 on an iPhone 14: signed in anonymously, it installed Google Authenticator from Google Play, which then opened |
 | Binary Eye | 1.75.7 | 3 | Opens, at its welcome screen |
 | Breezy Weather | 6.2.2 | 3 | Opens |

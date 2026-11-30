@@ -18,7 +18,21 @@ with the works listed here, which keep their own licenses.
    source to anyone who asks, for no more than the cost of the transfer. Write to
    atomsprout@gmail.com.
 
-2. The graphics libraries on the iOS side are gfxstream and ANGLE, built from source. Their licenses,
+2. Four Android apps come inside the system image as they are published, unchanged
+   (tools/add-store-apps.sh in the repository pins each one by its SHA-256):
+   - F-Droid 2.0.3 (org.fdroid.fdroid), GNU General Public License version 3 or later. Source:
+     https://gitlab.com/fdroid/fdroidclient, tag 2.0.3.
+   - microG Services 0.3.18.252432 (com.google.android.gms) and microG Companion 0.3.18.40226
+     (com.android.vending), Apache License 2.0. Source: https://github.com/microg/GmsCore, tag v0.3.18.252432.
+   - Aurora Store 4.8.4 (com.aurora.store), GNU General Public License version 3. Source:
+     https://gitlab.com/AuroraOSS/AuroraStore, tag 4.8.4.
+   Their own licence texts are inside each app. For the two under the GPL, the complete corresponding
+   source is at the addresses above; for three years from the date of each release AtomSprout will
+   also give a copy to anyone who asks, at atomsprout@gmail.com, for no more than the cost of the
+   transfer. microG and Aurora Store are only placed in Android when the person turns on Google
+   services in the app's settings. None of the four is made by Google.
+
+3. The graphics libraries on the iOS side are gfxstream and ANGLE, built from source. Their licenses,
    and those of the libraries built into them, follow. The lists of built-in libraries were read from
    the build directories and the symbols of the binaries.
 
