@@ -41,7 +41,8 @@
 ---
 
 Nestvane starts a full Android 17 system, built from the Android Open Source Project, inside an ordinary iOS
-app. You install Android apps from APK files, use them with touch, and keep their data between launches.
+app. You install Android apps from F-Droid, from Google Play through Aurora Store, or from APK files, use them with
+touch, and keep their data between launches.
 
 iOS does not let an app create executable memory, so the usual ways to run another system's code — a
 just-in-time compiler, or a hypervisor — are closed. Nestvane takes the remaining road: **Android is rebuilt and
@@ -60,6 +61,11 @@ for the app** gives that code the system it expects.
 - **Android 17 boots to its launcher** in about 7 seconds, and 15 to 17 the first time after installing or updating: the real `init`, `zygote`,
   `system_server`, SurfaceFlinger, Launcher3, Settings and Files.
 - **APK files install and run.** Open an APK with Nestvane from another app, or choose *Install APK…*.
+- **App stores.** F-Droid, the store of free and open-source apps, is there from the start. Turn on *Google services*
+  in Nestvane's Settings and microG, an open-source stand-in for Google Play services, and Aurora Store, which installs
+  apps from Google Play, come too; neither is made by Google. Android here supports signature spoofing, so microG passes
+  its own checks, and a Google account has signed in through it. Use an account you do not rely on: Google may
+  restrict one used this way.
 - **Network.** Android apps use the iPhone's Wi-Fi or cellular connection.
 - **Shared files.** Android's shared storage is a real folder in the Files app
   (*On My iPhone → Nestvane → Android*).
@@ -94,7 +100,10 @@ for the app** gives that code the system it expects.
 - **A tablet's layout on an iPad.** Android is laid out as on a phone there, sharp and filling the screen.
   A Tablet layout switch in the app's Settings is an experiment: on an iPad Air with 1.25 Android starts and apps show,
   but the home screen's search box lies over the icons of the dock.
-- **Google apps and Play services.** This is AOSP. Apps that need them will not run.
+- **Google's own apps and Play services** are not included; this is AOSP. microG stands in for Play services when you
+  turn it on, and apps that need them may work through it; few have been tried.
+- **Termux** installs its packages but does not reach its command line yet: our Android keeps four registers for itself
+  that its `setjmp` does not save, and Termux's programs use them. Next on the list.
 - **Apps with heavy native code are slow**: an app's own native libraries are interpreted, now about twice as fast
   as before and on a core of their own, but still far from native speed.
 
@@ -137,11 +146,13 @@ Version 1.25, on an iPhone 14 (iOS 17.3.1) unless noted. The running record, wit
 | The same on an iPhone 17 Pro with 24 apps | 6.8 s; about 17 s the first time after updating from an old version |
 | The same on an iPad Air (M3) with 37 apps | 7.5 s; about 40 s the first time after updating from an old version |
 | Memory footprint | 2.5 GB; 2.7 GB on the iPhone 17 Pro with 24 apps; 3.3 GB on the iPad Air with 37 apps |
-| App download | 1.28 GB |
+| App download | 1.42 GB (1.27, with the app stores) |
 | A finger kept moving on a list | 58–60 frames a second; with 120 Hz on, 111–120 (iPhone 17 Pro) |
 | Playing H.264 and HEVC video (hardware decoding) | about 29 frames a second, at 1080p and at 4K |
 | Translated modules | about 1,230, in 12 frameworks |
 | Apps that open, of 104 installed from APK | 88 |
+
+1.26 and 1.27 measured level with these: 7.3 s to the launcher on the iPhone 14 (1.26), 7.6 s on the iPad Air (1.27).
 
 ## Requirements
 
@@ -153,7 +164,7 @@ Version 1.25, on an iPhone 14 (iOS 17.3.1) unless noted. The running record, wit
   sideloading tools there are. Nestvane is not on the App Store.
 - **A paid Apple Developer Program membership (US$99 a year) is needed.** The app must be signed with two
   capabilities, Extended Virtual Addressing and Increased Memory Limit. A free Apple ID does not get the first;
-  without it Android takes more than five minutes to start. A way for people without a developer account to run
+  without it Android takes more than five minutes to start, and since 1.27 the app says so when it opens. A way for people without a developer account to run
   Nestvane does not exist yet.
 
 ## Building

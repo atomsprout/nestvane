@@ -26,7 +26,10 @@ Android apps come as APK files. Any of these installs one:
 - In another iOS app (Files, Safari's downloads, AirDrop, a chat), share the `.apk` file or use *Open in…* and choose Nestvane. The file is judged by its content, so an APK with another name works too.
 - Inside Android, open the APK in Android's own Files app.
 
-Apps that need Google Play services do not run: the system is AOSP, without Google's apps.
+The system is AOSP, without Google's apps. F-Droid is there from the start. For apps that need Google Play services, turn on
+*Google services* in Nestvane's Settings: it adds microG, an open-source stand-in for them, and Aurora Store, which installs
+apps from Google Play. Nestvane tells you first what that sends to Google; use a Google account you do not rely on, or
+sign in to Aurora Store anonymously. Turned off, both leave Android with their data at its next start.
 
 ## Files between iOS and Android
 

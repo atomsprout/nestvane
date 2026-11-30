@@ -88,7 +88,8 @@ Nestvane 是早期版本，目前只有开发者能运行：IPA 必须用付费�
 - **蓝牙和 Wi-Fi 本身。** 两个服务都在，但没有硬件：蓝牙打不开，Wi-Fi 显示关着、扫不到网络。Android 仍通过有线接口上网，用的是手机的 Wi-Fi 或蜂窝。
 - **VP9 和 AV1 的硬件解码、硬件编码。** VP8、VP9、AV1 和所有编码仍是软件。
 - **iPad 上的平板布局还是试验。** App 的 Settings 里（只在 iPad 上）有一个 Tablet layout 开关，默认关。1.16 修了平板密度下桌面一启动就停的问题，在 iPhone 14 上用平板的密度试过：桌面、Settings 和“文件”都能显示。1.18 在 iPhone 14 上按 iPad Air 的显示尺寸（1160×1578）试过：桌面、Settings 和 Wikipedia 都能显示。1.25 在 iPad Air（M3）上试过：开机和手机布局一样快（6.2 到 7.5 秒），桌面、Settings、Telegram（用的是它给平板的布局）、Element 和一个时钟应用都能显示，横屏竖屏都行。有一处毛病：桌面的搜索框压在底栏图标上，横屏盖住图标的上沿，竖屏盖住约一半。Settings 仍是单栏；分屏、拖放、键盘和鼠标没有试。不打开它时 iPad 用手机的布局。
-- **Google 应用和 Play 服务。** 系统是 AOSP。依赖 Google 服务的应用无法运行。
+- **Google 自己的应用和 Play 服务**不带，系统是 AOSP。打开 Google services 后由 microG 替代 Play 服务（1.27），依赖它的应用有可能用起来，试过的还不多。
+- **Termux** 能装好基础包，还进不了命令行（1.28）。
 - **KernelSU 的模块。** Manager 里没有模块，也装不上：Android 启动时没有运行 KernelSU 的 `ksud`，也没有给模块文件用的 overlay 挂载。
 - **原生代码多的应用很慢**，因为 APK 里的原生库是解释执行的。有些应用启动不了。ScriptWidget 的预览出不来：脚本运行超过它自己设的截止时间就被中断，解释执行时它的脚本都会超时。
 

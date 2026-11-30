@@ -40,8 +40,8 @@
 
 ---
 
-Nestvane 在一个普通的 iOS App 里启动完整的 Android 17 系统（由 Android 开源项目 AOSP 构建）。你可以用 APK
-文件安装 Android 应用，用触摸操作它们，应用的数据在两次启动之间保留。
+Nestvane 在一个普通的 iOS App 里启动完整的 Android 17 系统（由 Android 开源项目 AOSP 构建）。你可以从 F-Droid、
+通过 Aurora Store 从 Google Play，或者用 APK 文件安装 Android 应用，用触摸操作它们，应用的数据在两次启动之间保留。
 
 iOS 不允许 App 创建可执行内存，所以运行另一个系统的代码的常规办法——即时编译（JIT）或虚拟化——都走不通。
 Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译**，翻译好的代码随 App 一起签名发布；再由一层
@@ -58,6 +58,7 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
 - **Android 17 启动到桌面**：约 7 秒，安装或更新后的第一次约 15 到 17 秒。运行的是原版的 `init`、`zygote`、`system_server`、
   SurfaceFlinger、Launcher3、Settings 和 Files。
 - **安装并运行 APK**：从别的 App 用 Nestvane 打开 APK，或者在 Nestvane 里选 *Install APK…*。
+- **应用商店**：F-Droid（自由开源应用的商店）一开始就在。在 Nestvane 的设置里打开 *Google services*，还会带上 microG（Google Play 服务的开源替代）和 Aurora Store（从 Google Play 装应用），两者都不是 Google 做的。这里的 Android 支持签名伪装，microG 自检能通过，也已经用它登录过 Google 账号。建议用不常用的账号：Google 可能限制这样使用的账号。
 - **联网**：Android 应用使用 iPhone 的 Wi-Fi 或蜂窝网络。
 - **共享文件**：Android 的共享存储是“文件”App 里的一个真实文件夹（*我的 iPhone → Nestvane → Android*）。
 - **桌面小组件**，手机的电量和时区，触摸输入。
@@ -79,7 +80,8 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
 
 - **VP9、AV1 的硬件解码和所有硬件编码**：这些仍是软件做的。相机只有 640×480。
 - **iPad 上的平板布局**：在 iPad 上 Android 按手机的方式排版，画面清晰、铺满屏幕。App 的 Settings 里有一个试验性的 Tablet layout 开关：1.25 在 iPad Air 上能开机、应用能显示，但桌面的搜索框压在底栏图标上。
-- **Google 应用和 Play 服务**：这是 AOSP，依赖它们的应用跑不起来。
+- **Google 自己的应用和 Play 服务**不带，这是 AOSP。打开 microG 后它可以替代 Play 服务，依赖它的应用有可能用起来，试过的还不多。
+- **Termux** 能装好基础包，但还进不了命令行：我们的 Android 把四个寄存器留给自己，它的 `setjmp` 不保存它们，而 Termux 的程序会用。下一步就做。
 - **自带大量原生代码的应用很慢**：应用自己的原生库是解释执行的，比以前快了约一倍，也能用上单独的核，但离原生的速度还很远。
 
 完整的清单和背后的测量数据见 [docs/zh-CN/status.md](docs/zh-CN/status.md)。
@@ -120,11 +122,13 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
 | 同上，iPhone 17 Pro，装 24 个应用 | 6.8 秒；从旧版更新后的第一次约 17 秒 |
 | 同上，iPad Air（M3），装 37 个应用 | 7.5 秒；从旧版更新后的第一次约 40 秒 |
 | 内存占用 | 2.5 GB；iPhone 17 Pro 上装 24 个应用时 2.7 GB；iPad Air 上装 37 个应用时 3.3 GB |
-| App 下载大小 | 1.28 GB |
+| App 下载大小 | 1.42 GB（1.27，带了应用商店） |
 | 手指持续拖动列表 | 每秒 58–60 帧；打开 120 Hz 后 111–120 帧（iPhone 17 Pro） |
 | 播放 H.264、HEVC 视频（硬件解码） | 1080p 和 4K 都约每秒 29 帧 |
 | 翻译的模块 | 约 1230 个，分在 12 个 framework 里 |
 | 用 APK 装上的 104 个应用里能打开的 | 88 个 |
+
+1.26 和 1.27 测出来和这些持平：iPhone 14 上 7.3 秒到桌面（1.26），iPad Air 上 7.6 秒（1.27）。
 
 ## 运行要求
 
@@ -134,7 +138,7 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
 - [Releases](https://github.com/atomsprout/nestvane/releases) 里有一个不带签名的 IPA，需要用你自己的 Apple 开发者身份签名，
   做法和可用的侧载工具见 [docs/zh-CN/installing.md](docs/zh-CN/installing.md)。Nestvane 没有上架 App Store。
 - **需要付费的 Apple Developer Program 会员（每年 99 美元）。** App 签名时必须带上两项能力：Extended Virtual Addressing
-  和 Increased Memory Limit。前一项免费的 Apple ID 拿不到；没有它，Android 启动要五分钟以上。没有开发者账号的人目前还没有办法运行 Nestvane。
+  和 Increased Memory Limit。前一项免费的 Apple ID 拿不到；没有它，Android 启动要五分钟以上，1.27 起 App 一打开就会提示。没有开发者账号的人目前还没有办法运行 Nestvane。
 
 ## 构建
 
