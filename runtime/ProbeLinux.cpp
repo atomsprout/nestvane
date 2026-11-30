@@ -10030,7 +10030,10 @@ uint64_t ProbeLinux::openPty(Descriptor& fd) {
         // A session leader with no controlling terminal that opens one without O_NOCTTY gets it, as on
         // Linux: Termux's shell starts so, and its job control asks the terminal for its foreground group.
         auto& process = *current->process;
-        if (!(fd.flags & 0x100) && process.session == process.id && process.terminal.expired() && !fd.pty->session)
+        const bool free = !fd.pty->session || std::ranges::none_of(threads, [&](const auto& item) {
+            return item.second.wait != Wait::exited && item.second.process->session == fd.pty->session;
+        });
+        if (!(fd.flags & 0x100) && process.session == process.id && process.terminal.expired() && free)
             acquireTerminal(fd.pty);
     } else {
         std::erase_if(ptys, [](const auto& entry) {
@@ -10089,7 +10092,13 @@ uint64_t ProbeLinux::ptyIoctl(Machine& machine, const Descriptor& fd) {
             auto& process = *current->process;
             if (process.session != process.id) return uint64_t(-1);
             if (!process.terminal.expired()) return process.terminal.lock() == fd.pty ? 0 : uint64_t(-1);
-            if (terminal.session && terminal.session != process.session && !(x[2] == 1 && userId() == 0)) return uint64_t(-1);
+            // Another session's terminal may be taken only by root asking to steal it, as on Linux; a session
+            // whose processes have all ended has none (apt hands one terminal to each dpkg it starts).
+            const bool held = terminal.session && terminal.session != process.session &&
+                std::ranges::any_of(threads, [&](const auto& item) {
+                    return item.second.wait != Wait::exited && item.second.process->session == terminal.session;
+                });
+            if (held && !(x[2] == 1 && userId() == 0)) return uint64_t(-1);
             acquireTerminal(fd.pty);
             return 0;
         }
@@ -14601,6 +14610,10 @@ bool ProbeLinux::syscall(Machine& machine) {
             if (x[0] == 50 || x[0] == 51 || x[0] == 63 || x[0] == 64) { x[0] = invalid; break; } // SVE and SME are unavailable.
 
             if (x[0] == 55) { x[0] = invalid; break; } // Tagged address ABI disabled.
+            // Transparent huge pages are a hint there is nothing behind here: asking says they are not
+            // turned off, and turning them off is taken (Python 3.14 asks at its start).
+            if (x[0] == 42) { x[0] = x[1] || x[2] || x[3] || x[4] ? invalid : 0; break; } // PR_GET_THP_DISABLE
+            if (x[0] == 41) { x[0] = x[1] > 1 || x[2] || x[3] || x[4] ? invalid : 0; break; } // PR_SET_THP_DISABLE
             // PR_SET_VMA_ANON_NAME is advisory in this probe.
             if (x[0] != 0x53564d41 || x[1] != 0) return false;
             x[0] = x[2] % pageSize || x[3] > maxReservation || x[2] > UINT64_MAX - x[3]
