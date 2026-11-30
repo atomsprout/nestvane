@@ -422,6 +422,8 @@ private:
     void recallNativeThreads(const Process* process);
     bool exitThread(Machine& machine);
     void finishProcess(Process& process, uint32_t status, bool killed);
+    static bool catchableSignal(uint32_t signal);
+    bool handOverSignal(std::map<uint64_t, std::shared_ptr<Process>>& victims, uint32_t signal);
     // When a new process finds no room in the host's address space: ends the cached app that matters
     // least, as Linux's low-memory killer would. False when there is none to end.
     bool endCachedAppForRoom();
@@ -762,9 +764,15 @@ private:
         bool locked = true, slaveOpened = false;
         std::array<std::deque<uint8_t>, 2> input;
         std::array<std::weak_ptr<int>, 2> ends;
-        std::array<uint32_t, 9> termios{0x500, 5, 0xbf, 0x8a3b};
+        // Linux's defaults, with the control characters: ^C interrupt, ^\\ quit, DEL erase, ^U kill, ^D end
+        // of file, ^Z suspend and the rest (c_cc starts at byte 17).
+        std::array<uint32_t, 9> termios{0x500, 5, 0xbf, 0x8a3b, 0x7f1c0300, 0x01000415, 0x1a131100, 0x170f1200, 0x16};
+        // The session whose controlling terminal this is, and its foreground process group.
+        uint64_t session = 0, foreground = 0;
         std::array<uint16_t, 4> window{};
     };
+    void signalTerminalGroup(Pty& terminal, uint32_t signal);
+    void acquireTerminal(const std::shared_ptr<Pty>& terminal);
     struct BinderObject {
         uint32_t type, flags;
         uint64_t value, cookie;
@@ -1159,6 +1167,7 @@ private:
         std::string context, pendingContext;
         std::string cgroup;
         uint64_t group = 0, session = 0;
+        std::weak_ptr<Pty> terminal;  // the session's controlling terminal, which /dev/tty opens
         uint32_t umask = 0022, secureBits = 0;
         uint8_t mdwe = 0;
         // The real-time interval timer (setitimer, which alarm is made of): when SIGALRM is due

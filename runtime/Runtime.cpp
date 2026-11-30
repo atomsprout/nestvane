@@ -271,10 +271,13 @@ ELFImage readELF(std::span<const uint8_t> elf, uint64_t bias, ImageKind kind) {
             if (!image.segments.empty()) {
                 auto& last = image.segments.back();
                 const uint64_t lastEnd = last.address + last.bytes.size();
-                if (start < lastEnd && last.address <= start && end > lastEnd && !last.shared) {
-                    std::vector<uint8_t> joined(end - last.address);
+                if (start < lastEnd && last.address <= start && !last.shared) {
+                    // The segment's own range belongs to it alone (the file's segments do not overlap), so
+                    // its bytes and its zeros go over whatever the page had there.
+                    std::vector<uint8_t> joined(std::max(end, lastEnd) - last.address);
                     const uint64_t at = address - last.address;
-                    std::copy_n(last.bytes.data(), std::min<uint64_t>(last.bytes.size(), at), joined.data());
+                    std::copy_n(last.bytes.data(), last.bytes.size(), joined.data());
+                    std::fill_n(joined.data() + at, memsz, 0);
                     std::copy_n(elf.data() + offset, filesz, joined.data() + at);
                     last.bytes = DenseBytes(std::move(joined));
                     last.flags |= flags;

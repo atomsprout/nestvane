@@ -1801,6 +1801,14 @@ std::optional<ProbeLinux::Descriptor> ProbeLinux::find(std::string_view path, ui
     }
     if (ueventTriggers.contains(path)) return Descriptor{std::string(path), {}, flags, Node::ueventTrigger};
     if (path == "/dev/ptmx") return Descriptor{std::string(path), {}, flags, Node::ptyMaster};
+    // The calling process's controlling terminal; without one, Linux says ENXIO when it is opened.
+    if (path == "/dev/tty") {
+        if (auto terminal = current->process->terminal.lock(); terminal && !terminal->ends[0].expired()) {
+            Descriptor entry{"/dev/pts/" + std::to_string(terminal->number), {}, flags, Node::ptySlave};
+            entry.pty = std::move(terminal);
+            return entry;
+        }
+    }
     if (path == "/dev/ashmem" || path == ashmemBootPath) return Descriptor{std::string(path), {}, flags, Node::ashmem};
     if (const auto device = ptys.find(path); device != ptys.end()) {
         if (auto terminal = device->second.lock(); terminal && !terminal->ends[0].expired()) {
@@ -1985,6 +1993,10 @@ bool ProbeLinux::canAccessParent(std::string_view path, bool modify, bool realId
         unsigned permission = 0;
         if (directory != directories.end()) {
             permission = inodeAllows(directory->second, requested, realIds) ? requested : 0;
+        } else if (!(view && parent == root) && !directoryExists(parent)) {
+            // A directory on the way that does not exist: Linux says ENOENT, which the caller finds next,
+            // not EACCES. Java's File.mkdirs() gives up on the latter (realpath of the missing directory).
+            return true;
         } else if (view && parent == root) {
             permission = view->mode >> permissionShift(0, view->gid, realIds);
         }
@@ -6874,8 +6886,16 @@ uint64_t ProbeLinux::writeDescriptor(Machine& machine, const Descriptor& fd, uin
         const auto* data = machine.read(address, count, 4, dataScratch);
         if (!data) return uint64_t(-14);
         const bool crlf = slave && (fd.pty->termios[1] & 5) == 5;
+        // Typed into the terminal (written by its other side) with ISIG on, the interrupt and quit
+        // characters are not input: they signal the foreground group.
+        const bool signals = !slave && (fd.pty->termios[3] & 1);
+        const auto* control = reinterpret_cast<const uint8_t*>(fd.pty->termios.data()) + 17;
         uint64_t written = 0;
         for (; written < count; ++written) {
+            if (signals && data[written] && (data[written] == control[0] || data[written] == control[1])) {
+                signalTerminalGroup(*fd.pty, data[written] == control[0] ? 2 : 3);
+                continue;
+            }
             if (crlf && data[written] == '\n') {
                 if (65536 - peer.size() < 2) break;
                 peer.push_back('\r');
@@ -8361,6 +8381,30 @@ bool ProbeLinux::execProcess(Machine& machine) {
         auto image = loadDynamicELF(executableBytes, interpreter->contents(), executablePath, interpreterPath,
                                     std::move(arguments), userId());
         image.startup->argv0 = argv.empty() ? std::string{} : argv.front();
+        // A program with no translation was built by someone else, and may keep values in x25-x28 across a
+        // setjmp, which Android's own does not save (fixtures/android17-setjmp.S): it gets a setjmp that
+        // does, ahead of the C library's. A translated program started from one does not keep it.
+        {
+            constexpr std::string_view setjmpLibrary = "/system/lib64/libnestvane-setjmp.so";
+            const bool wanted = !native::moduleFor(executableBytes) && find(std::string(setjmpLibrary), 0);
+            auto preload = std::ranges::find_if(environment, [](const std::string& entry) { return entry.starts_with("LD_PRELOAD="); });
+            if (wanted || preload != environment.end()) {
+                std::string kept;
+                if (preload != environment.end()) {
+                    std::string_view rest = std::string_view(*preload).substr(sizeof("LD_PRELOAD=") - 1);
+                    while (!rest.empty()) {
+                        const auto end = rest.find_first_of(": ");
+                        const auto item = rest.substr(0, end);
+                        if (!item.empty() && item != setjmpLibrary) kept += (kept.empty() ? "" : ":") + std::string(item);
+                        rest = end == std::string_view::npos ? std::string_view{} : rest.substr(end + 1);
+                    }
+                }
+                if (wanted) kept = std::string(setjmpLibrary) + (kept.empty() ? "" : ":") + kept;
+                if (preload == environment.end()) environment.push_back("LD_PRELOAD=" + kept);
+                else if (kept.empty()) environment.erase(preload);
+                else *preload = "LD_PRELOAD=" + kept;
+            }
+        }
         image.startup->environment = std::move(environment);
         image.startup->credentials = std::array<uint64_t, 4>{current->process->userIds[0], userId(),
                                                              current->process->groupIds[0], groupId()};
@@ -8764,6 +8808,86 @@ bool ProbeLinux::endCachedApp(int minimumAdjustment, std::string_view reason) {
     finishProcess(*victim, 9, true);
     std::erase_if(threads, [&](const auto& task) { return task.first != currentTid && task.second.process->id == id; });
     return true;
+}
+
+// The signals delivered as SIGTERM always was: ignored, they do nothing; caught, a thread of the process
+// that does not hold them back runs the handler; otherwise SIGHUP, SIGINT, SIGUSR1, SIGUSR2, SIGPIPE,
+// SIGALRM and SIGTERM end the process, and SIGCHLD, SIGURG and SIGWINCH, which Linux ignores by default,
+// do nothing.
+bool ProbeLinux::catchableSignal(uint32_t signal) {
+    return signal == 1 || signal == 2 || signal == 10 || signal == 12 || signal == 13 || signal == 14 ||
+           signal == 15 || signal == 17 || signal == 23 || signal == 28;
+}
+
+// Leaves in `victims` only the processes the signal ends. False when a process would have to keep the
+// signal until one of its threads lets it through, which is not done here.
+bool ProbeLinux::handOverSignal(std::map<uint64_t, std::shared_ptr<Process>>& victims, uint32_t signal) {
+    const bool ignoredByDefault = signal == 17 || signal == 23 || signal == 28;
+    std::erase_if(victims, [&](const auto& item) {
+        const auto action = item.second->signalActions[signal][0];
+        return action == 1 || (!action && ignoredByDefault);
+    });
+    const uint64_t mask = 1ULL << (signal - 1);
+    std::vector<uint64_t> caught;
+    for (const auto& [id, victim] : victims) {
+        const auto open = [&](const Thread& task) {
+            return task.process == victim && task.wait != Wait::exited && !(task.signalMask & mask);
+        };
+        if (!victim->signalActions[signal][0]) {
+            if (std::none_of(threads.begin(), threads.end(), [&](const auto& item) { return open(item.second); }))
+                return false;
+            continue;
+        }
+        const auto chosen = std::find_if(threads.begin(), threads.end(), [&](const auto& item) {
+            const auto& task = item.second;
+            return open(task) && (task.wait == Wait::none || task.wait == Wait::poll || task.wait == Wait::futex ||
+                                  task.wait == Wait::signal || task.wait == Wait::signalSuspend ||
+                                  task.wait == Wait::sleep);
+        });
+        if (chosen == threads.end()) return false;
+        auto& target = chosen->second;
+        std::array<uint32_t, 32> info{};
+        info[0] = signal;
+        info[4] = uint32_t(processId()); // SI_USER
+        info[5] = current->process->userIds[0];
+        if (!target.pendingSignals.contains(signal)) target.pendingSignals.emplace(signal, info);
+        if (target.wait == Wait::signal && (target.signalWaitMask & mask)) {
+            target.wait = Wait::none;
+            target.deadline.reset();
+        } else if (target.wait != Wait::none) {
+            target.signalInterruptedWait = target.wait;
+            target.wait = Wait::none;
+            target.nextSliceAfter.reset();
+        }
+        sliceEnd = 0;
+        caught.push_back(id);
+    }
+    for (const auto id : caught) victims.erase(id);
+    return true;
+}
+
+// The terminal becomes the calling session's controlling terminal, with the caller's group in front.
+void ProbeLinux::acquireTerminal(const std::shared_ptr<Pty>& terminal) {
+    auto& process = *current->process;
+    terminal->session = process.session;
+    terminal->foreground = process.group;
+    for (auto& [tid, task] : threads)
+        if (task.process->session == process.session) task.process->terminal = terminal;
+}
+
+// What a terminal's interrupt and quit characters do (ISIG): the signal goes to the processes of its
+// foreground group. The writer is the terminal's other side (Termux's app), never one of them.
+void ProbeLinux::signalTerminalGroup(Pty& terminal, uint32_t signal) {
+    if (!terminal.foreground) return;
+    std::map<uint64_t, std::shared_ptr<Process>> victims;
+    for (const auto& [tid, task] : threads)
+        if (task.wait != Wait::exited && task.process->group == terminal.foreground && task.process->id != pid &&
+            task.process != current->process)
+            victims.try_emplace(task.process->id, task.process);
+    if (victims.empty() || !handOverSignal(victims, signal)) return;
+    for (const auto& [id, victim] : victims) recallNativeThreads(victim.get());
+    for (const auto& [id, victim] : victims) finishProcess(*victim, signal, true);
+    std::erase_if(threads, [&](const auto& task) { return task.first != currentTid && victims.contains(task.second.process->id); });
 }
 
 void ProbeLinux::finishProcess(Process& process, uint32_t status, bool killed) {
@@ -9326,7 +9450,16 @@ void ProbeLinux::wakePollers(const EventState* changedEvent, bool binderOnly, co
 
 bool ProbeLinux::poll(Machine& machine) {
     auto& x = machine.cpu.x;
-    if (x[3]) return false; // Temporary signal-mask swap.
+    // A mask for the wait (ppoll, and pselect6 by way of it; Termux's shell waits for a key so): it holds
+    // until the call ends, and a handler that runs meanwhile gets the old one back, as with rt_sigsuspend.
+    const bool swapsMask = x[3] != 0;
+    if (swapsMask) {
+        if (x[4] != sizeof(uint64_t)) { x[0] = invalid; return true; }
+        uint64_t mask = 0;
+        if (!machine.load64(x[3], mask)) { x[0] = uint64_t(-14); return true; }
+        if (!current->suspendSignalMask) current->suspendSignalMask = current->signalMask;
+        current->signalMask = mask & ~unblockableSignals;
+    }
     if (x[1] > descriptorLimit()) { x[0] = invalid; return true; }
     using namespace std::chrono;
     if (x[2] && !current->deadline) {
@@ -9348,6 +9481,10 @@ bool ProbeLinux::poll(Machine& machine) {
     const auto complete = [&](uint64_t result) {
         x[0] = result;
         current->deadline.reset();
+        if (swapsMask && current->suspendSignalMask) {
+            current->signalMask = *current->suspendSignalMask;
+            current->suspendSignalMask.reset();
+        }
         return true;
     };
     struct PollFD {
@@ -9871,6 +10008,11 @@ uint64_t ProbeLinux::openPty(Descriptor& fd) {
         if (fd.pty->locked) return uint64_t(-5);
         if (userId() != 0 && userId() != fd.pty->owner) return uint64_t(-13);
         fd.pty->slaveOpened = true;
+        // A session leader with no controlling terminal that opens one without O_NOCTTY gets it, as on
+        // Linux: Termux's shell starts so, and its job control asks the terminal for its foreground group.
+        auto& process = *current->process;
+        if (!(fd.flags & 0x100) && process.session == process.id && process.terminal.expired() && !fd.pty->session)
+            acquireTerminal(fd.pty);
     } else {
         std::erase_if(ptys, [](const auto& entry) {
             const auto pty = entry.second.lock();
@@ -9921,6 +10063,45 @@ uint64_t ProbeLinux::ptyIoctl(Machine& machine, const Descriptor& fd) {
             uint32_t lock = 0;
             if (auto error = read(lock); error) return error;
             terminal.locked = lock != 0;
+            return 0;
+        }
+        // Job control: the controlling terminal and its foreground process group.
+        case 0x540e: { // TIOCSCTTY
+            auto& process = *current->process;
+            if (process.session != process.id) return uint64_t(-1);
+            if (!process.terminal.expired()) return process.terminal.lock() == fd.pty ? 0 : uint64_t(-1);
+            if (terminal.session && terminal.session != process.session && !(x[2] == 1 && userId() == 0)) return uint64_t(-1);
+            acquireTerminal(fd.pty);
+            return 0;
+        }
+        case 0x5422: { // TIOCNOTTY
+            auto& process = *current->process;
+            if (process.terminal.lock() != fd.pty) return uint64_t(-25);
+            if (process.session == process.id) {
+                terminal.session = terminal.foreground = 0;
+                for (auto& [tid, task] : threads)
+                    if (task.process->session == process.session) task.process->terminal.reset();
+            } else {
+                process.terminal.reset();
+            }
+            return 0;
+        }
+        case 0x540f: // TIOCGPGRP (the other side may ask too)
+            if (fd.node != Node::ptyMaster && current->process->terminal.lock() != fd.pty) return uint64_t(-25);
+            return write(uint32_t(terminal.foreground));
+        case 0x5429: // TIOCGSID
+            if (current->process->terminal.lock() != fd.pty) return uint64_t(-25);
+            return write(uint32_t(terminal.session));
+        case 0x5410: { // TIOCSPGRP
+            if (current->process->terminal.lock() != fd.pty) return uint64_t(-25);
+            uint32_t group = 0;
+            if (auto error = read(group); error) return error;
+            if (!std::ranges::any_of(threads, [&](const auto& item) {
+                    const auto& task = item.second;
+                    return task.wait != Wait::exited && task.process->group == group &&
+                           task.process->session == current->process->session;
+                })) return uint64_t(-1);
+            terminal.foreground = group;
             return 0;
         }
         case 0x5401: return write(terminal.termios); // TCGETS
@@ -12968,6 +13149,12 @@ bool ProbeLinux::syscall(Machine& machine) {
             }
             else if (descriptor->second.node == Node::loopControl || descriptor->second.node == Node::loopDevice)
                 x[0] = loopIoctl(machine, descriptor->second);
+            // A file's or a directory's requests that this filesystem does not have, as on a Linux filesystem
+            // without them: cloning a file's blocks (cp tries FICLONE before it copies) is EOPNOTSUPP, the
+            // rest ENOTTY. Programs fall back on both.
+            else if (descriptor->second.node == Node::regular || descriptor->second.node == Node::directory ||
+                     descriptor->second.temporary)
+                x[0] = x[1] == 0x40049409 || x[1] == 0x4020940d ? uint64_t(-95) : uint64_t(-25);
             else return false;
             break;
         case 30: case 31: { // ioprio_set/get for guest tasks and in-memory I/O.
@@ -13346,6 +13533,7 @@ bool ProbeLinux::syscall(Machine& machine) {
                 auto& process = *current->process;
                 if (process.group == process.id) { x[0] = uint64_t(-1); break; }
                 process.group = process.session = process.id;
+                process.terminal.reset();
                 x[0] = process.id;
                 break;
             }
@@ -14293,7 +14481,7 @@ bool ProbeLinux::syscall(Machine& machine) {
             if (found == threads.end()) { x[0] = uint64_t(-3); break; }
             // ART blocks SIGQUIT in its thread group and consumes it on Signal Catcher.
             constexpr uint32_t quit = 3;
-            if (signal && signal != quit && signal != 9 && signal != 15) return false;
+            if (signal && signal != quit && signal != 9 && !catchableSignal(signal)) return false;
             const auto allowed = [&](const auto& task) {
                 const auto& sender = current->process->userIds;
                 const auto& receiver = task.process->userIds;
@@ -14340,49 +14528,7 @@ bool ProbeLinux::syscall(Machine& machine) {
                 x[0] = permitted ? 0 : uint64_t(-1);
                 break;
             }
-            if (signal == 15) {
-                // Ignored, it does nothing. Caught, one of the process's threads that does not hold it
-                // back runs the handler, as tgkill has it run (a shell catches it, and libsu ends its
-                // root shell with it). Otherwise it ends the process; held back by every thread, that
-                // would need it kept until one lets it through.
-                std::erase_if(victims, [](const auto& item) { return item.second->signalActions[15][0] == 1; });
-                constexpr uint64_t mask = 1ULL << 14;
-                std::vector<uint64_t> caught;
-                for (const auto& [id, victim] : victims) {
-                    const auto open = [&](const Thread& task) {
-                        return task.process == victim && task.wait != Wait::exited && !(task.signalMask & mask);
-                    };
-                    if (!victim->signalActions[15][0]) {
-                        if (std::none_of(threads.begin(), threads.end(), [&](const auto& item) { return open(item.second); }))
-                            return false;
-                        continue;
-                    }
-                    const auto chosen = std::find_if(threads.begin(), threads.end(), [&](const auto& item) {
-                        const auto& task = item.second;
-                        return open(task) && (task.wait == Wait::none || task.wait == Wait::poll || task.wait == Wait::futex ||
-                                              task.wait == Wait::signal || task.wait == Wait::signalSuspend ||
-                                              task.wait == Wait::sleep);
-                    });
-                    if (chosen == threads.end()) return false;
-                    auto& target = chosen->second;
-                    std::array<uint32_t, 32> info{};
-                    info[0] = 15;
-                    info[4] = uint32_t(processId()); // SI_USER
-                    info[5] = current->process->userIds[0];
-                    if (!target.pendingSignals.contains(15)) target.pendingSignals.emplace(15, info);
-                    if (target.wait == Wait::signal && (target.signalWaitMask & mask)) {
-                        target.wait = Wait::none;
-                        target.deadline.reset();
-                    } else if (target.wait != Wait::none) {
-                        target.signalInterruptedWait = target.wait;
-                        target.wait = Wait::none;
-                        target.nextSliceAfter.reset();
-                    }
-                    sliceEnd = 0;
-                    caught.push_back(id);
-                }
-                for (const auto id : caught) victims.erase(id);
-            }
+            if (catchableSignal(signal) && !handOverSignal(victims, signal)) return false;
             for (const auto& [id, victim] : victims) recallNativeThreads(victim.get());
             for (const auto& [id, victim] : victims) finishProcess(*victim, signal, true);
             std::erase_if(threads, [&](const auto& task) {
