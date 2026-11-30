@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="name">Nestvane permissions</string>
+    <string name="fake_signature">pretend to be another app</string>
+    <string name="fake_signature_description">Allows the app to report the signature of another app, as microG does for Google Play services. Only give it to apps you trust.</string>
+</resources>

@@ -54,11 +54,12 @@ usage: audit.py <tree> [--top N]
 
 The patch also changes the build so that the boot image, the system server and the apps are compiled ahead of time in full (`speed`), because without a JIT a method that was not compiled would be interpreted for good.
 
-Since 1.16 the patch also changes how six files behave:
+Since 1.16 the patch also changes how these files behave:
 
 - `SystemServiceManager`: where `ro.nestvane.late_wifi` is set, the two Wi-Fi services are created as usual, but go through the boot phases and are told of the user once the boot has completed.
 - Launcher3's `RotationHelper`: the home screen turns with the device on a phone too. `TaskbarNavButtonController`: a null pointer at the first layout at a tablet's density.
 - The H.264 and HEVC decoders of the goldfish codec service: they always take pictures as bytes (the host does not draw into colour buffers), and the memory the service shares with the host is 16 MiB instead of 32.
+- Since 1.26, `ComputerEngine.generatePackageInfo`: an app that holds `android.permission.FAKE_PACKAGE_SIGNATURE` and names a signature in its `fake-signature` meta-data is reported with that signature (signature spoofing for microG, which the person installs). The permission is a dangerous one, so the person grants it. It is declared by [`fixtures/permissions`](../fixtures/permissions), an app without code that `tools/build-overlays.sh` puts in the product partition, and not by the framework's manifest, where it would become a field of `android.Manifest` in `framework.jar` and the boot image would have to be built again.
 
 A rebuild after changing only these is short: `build.sh <name> -- droid Launcher3` takes 1 to 8 minutes on the 32-core machine. Only the files that changed are replaced in the root that ships: `system/framework/services.jar`, the compiled code of every system server jar under `system/framework/oat/arm64/` (all of it changes with `services.jar`, because it records the class path's checksums), Launcher3QuickStep's APK and compiled code, and the codec service's program.
 
@@ -148,7 +149,7 @@ usage: build-overlays.sh <root>...   (needs the Android SDK build tools; signs w
 ```
 
 [`tools/build-overlays.sh`](../tools/build-overlays.sh) compiles the resource overlays under `fixtures/overlay-*` and puts them into the guest root as static overlays of the product partition; they change framework settings without rebuilding the framework (for example, the fixed network configuration).
-It also builds [`fixtures/home`](../fixtures/home), an app without code that gives the home screen its clock and its default layout.
+It also builds [`fixtures/home`](../fixtures/home), an app without code that gives the home screen its clock and its default layout, and [`fixtures/permissions`](../fixtures/permissions), an app without code that declares the permissions the framework does not (`FAKE_PACKAGE_SIGNATURE`).
 The SDK location is taken from `ANDROID_HOME`, or `~/Library/Android/sdk`.
 
 ## Step 6: translate the code and generate the Xcode project

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Permissions the framework's own manifest does not declare. Declaring them there would add fields
+     to android.Manifest in framework.jar, and the boot image and all compiled code would have to be
+     built again; an app of the image declares them as well. There is no code.
+     FAKE_PACKAGE_SIGNATURE: an app the person allows may report another app's signature, as microG
+     does for Google Play services (the system server's side is in experiments/aosp/patch.py). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.nestvane.permissions" android:versionCode="1" android:versionName="1">
+    <permission android:name="android.permission.FAKE_PACKAGE_SIGNATURE"
+        android:permissionGroup="android.permission-group.UNDEFINED"
+        android:protectionLevel="dangerous"
+        android:label="@string/fake_signature"
+        android:description="@string/fake_signature_description" />
+    <application android:label="@string/name" android:hasCode="false" />
+</manifest>

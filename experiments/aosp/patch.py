@@ -404,3 +404,54 @@ edit("device/generic/goldfish/codecs/c2/decoders/base/goldfish_media_utils.cpp",
     ("    static constexpr size_t kOutputSizeBytes = 4096 * 4096; // 16M\n",
      "    static constexpr size_t kOutputSizeBytes = 0;\n")],
     "Nestvane: the block is 16 MiB")
+
+# ---------------------------------------------------------------- signature spoofing (1.26)
+# microG, which the person installs, stands in for Google's services and has to be seen with their
+# signature. As in LineageOS: an app holding android.permission.FAKE_PACKAGE_SIGNATURE, a dangerous
+# permission the person grants, that names a signature in its "fake-signature" meta-data is reported
+# with that signature. Nothing is spoofed for an app without the grant. The permission is declared by
+# a small app of the image (fixtures/permissions in the Nestvane repository), not by the framework's
+# manifest: there it would become a field of android.Manifest, in framework.jar, and the boot image
+# and all compiled code would have to be built again.
+CE = "frameworks/base/services/core/java/com/android/server/pm/ComputerEngine.java"
+edit(CE, [
+    ("            if (packageInfo == null) {\n"
+     "                return null;\n"
+     "            }\n"
+     "\n"
+     "            packageInfo.packageName = packageInfo.applicationInfo.packageName =",
+     "            if (packageInfo == null) {\n"
+     "                return null;\n"
+     "            }\n"
+     "            fakeSignature(p, ps, packageInfo, flags, userId);  // Nestvane\n"
+     "\n"
+     "            packageInfo.packageName = packageInfo.applicationInfo.packageName ="),
+    ("    public final PackageInfo generatePackageInfo(PackageStateInternal ps,\n",
+     "    // Nestvane: see experiments/aosp/patch.py in the Nestvane repository.\n"
+     "    private static final String FAKE_PACKAGE_SIGNATURE =\n"
+     "            \"android.permission.FAKE_PACKAGE_SIGNATURE\";\n"
+     "\n"
+     "    private void fakeSignature(AndroidPackage p, PackageStateInternal ps, PackageInfo info,\n"
+     "            long flags, int userId) {\n"
+     "        if ((flags & (PackageManager.GET_SIGNATURES\n"
+     "                | PackageManager.GET_SIGNING_CERTIFICATES)) == 0) return;\n"
+     "        final android.os.Bundle metaData = p.getMetaData();\n"
+     "        final String fake = metaData == null ? null : metaData.getString(\"fake-signature\");\n"
+     "        if (fake == null || !p.getRequestedPermissions().contains(FAKE_PACKAGE_SIGNATURE)) return;\n"
+     "        if (mPermissionManager.checkUidPermission(UserHandle.getUid(userId, ps.getAppId()),\n"
+     "                FAKE_PACKAGE_SIGNATURE, Context.DEVICE_ID_DEFAULT)\n"
+     "                != PackageManager.PERMISSION_GRANTED) return;\n"
+     "        try {\n"
+     "            final Signature[] signatures = {new Signature(fake)};\n"
+     "            if ((flags & PackageManager.GET_SIGNATURES) != 0) info.signatures = signatures;\n"
+     "            if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) {\n"
+     "                info.signingInfo = new SigningInfo(new SigningDetails(signatures,\n"
+     "                        SigningDetails.SignatureSchemeVersion.SIGNING_BLOCK_V3, null, null));\n"
+     "            }\n"
+     "        } catch (RuntimeException e) {\n"
+     "            Slog.w(TAG, \"fake-signature of \" + p.getPackageName() + \" is not a signature\", e);\n"
+     "        }\n"
+     "    }\n"
+     "\n"
+     "    public final PackageInfo generatePackageInfo(PackageStateInternal ps,\n")],
+    "Nestvane: see experiments/aosp/patch.py")

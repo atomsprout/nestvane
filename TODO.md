@@ -210,10 +210,12 @@
 
 microG 是 Google 服务的开源替代，用户自己装。它要冒充 Google 服务的签名，需要 Android 支持“签名伪装”；现在没有（`cmd package list permissions` 里没有 `FAKE_PACKAGE_SIGNATURE`，2026-11-30 查过）。Google 自己的服务不打包。
 
-- [ ] 要用户同意：从快照 `nestvane-build-aosp-20261122` 恢复构建机（建虚拟机和磁盘），用完删掉
-- [ ] `experiments/aosp/patch.py` 加两处，做法和 LineageOS 一样：框架的清单里声明 `android.permission.FAKE_PACKAGE_SIGNATURE`（危险级，用户在设置里给）；`ComputerEngine.generatePackageInfo` 里，应用有这个权限、清单里有 `fake-signature` 时，返回那个签名（`signatures` 和 `signingInfo` 都换）
-- [ ] 只重新构建 `services` 和 `framework-res`，带原来的预编译；在 Mac 上只重新翻译 `services.odex`
-- [ ] 验收：microG（GmsCore）装上后自检里签名伪装一项通过；一个要 Google 服务的应用能用（先试推送或登录）；没授权的应用拿到的仍是真签名；开机按 5% 的规则检查；回归 25/25
+- [x] 要用户同意：从快照 `nestvane-build-aosp-20261122` 恢复构建机（建虚拟机和磁盘），用完删掉（2026-11-30 恢复；删不删等用户）
+- [x] `experiments/aosp/patch.py` 改 `ComputerEngine`（权限改由 `fixtures/permissions` 声明，框架清单不动），做法和 LineageOS 一样：`android.permission.FAKE_PACKAGE_SIGNATURE`（危险级，用户给）；`ComputerEngine.generatePackageInfo` 里，应用有这个权限、清单里有 `fake-signature` 时，返回那个签名（`signatures` 和 `signingInfo` 都换）
+- [x] 只重新构建 `services`，带原来的预编译；在 Mac 上翻译变了的 32 个系统服务的预编译文件
+- [x] microG 自检里签名伪装通过；没授权的应用拿到的仍是真签名（2026-11-30，iPhone 14）
+- [ ] 一个要 Google 服务的应用能用（先试推送或登录；设备注册会向 Google 发设备信息，等用户定）
+- [ ] 发版前：开机和 1.25 轮流测（这次开着 microG 慢 4.7%，停用那轮被打断不算数）；回归 25/25；iPad Air 上也装一遍
 
 ## 1.27 Termux：4 KB 页的程序（约 1–2 天）
 
