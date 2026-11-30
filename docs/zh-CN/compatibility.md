@@ -26,7 +26,7 @@
 | NewPipe | 0.29.3 | 2 个 | 能打开 |
 | ScriptWidget | 1.1.1 | 1 个 | 能打开。第一个小组件预览约两分钟才出来 |
 | Tasks | 15.14 | 4 个 | 能打开 |
-| Termux | F-Droid，构建 1002 | 2 个 | 能打开，随后询问权限 |
+| Termux | F-Droid，构建 1002 | 2 个 | 能打开，随后询问权限。2026-11-30 再试：基础包能解压，但里面的程序跑不起来，它们按 4 KB 页编译，这里的 Android 是 16 KB 页 |
 | Wikipedia | r/50616 | 4 个 | 能打开；搜索和首页信息流可用。文章需要 WebView，1.6 起有了；应用本身没有重试 |
 | DuckDuckGo | 5.301.1 | 10 个 | 打不开过：它是浏览器，需要 WebView，1.6 起有了；没有重试。1.3 里它会让 Android 停住，见下文 |
 | Feeder | F-Droid，构建 4191 | 2 个 | 能打开。1.3 里它会让 Android 停住，见下文 |
@@ -40,7 +40,7 @@
 | 应用 | 版本 | 自带原生库 | 结果 |
 | --- | --- | --- | --- |
 | App Manager | 4.1.1 | 4 个 | 能打开，询问权限 |
-| Aurora Store | 4.8.4 | 1 个 | 能打开，停在欢迎页 |
+| Aurora Store | 4.8.4 | 1 个 | 能打开，停在欢迎页。2026-11-30 在 iPhone 14 上再试：匿名登录后从 Google Play 装上 Google Authenticator，能打开 |
 | Binary Eye | 1.75.7 | 3 个 | 能打开，停在欢迎页 |
 | Breezy Weather | 6.2.2 | 3 个 | 能打开 |
 | Fennec（F-Droid 的 Firefox） | 160.0.0 | 15 个 | 能打开，一分半到两分钟后到欢迎页 |

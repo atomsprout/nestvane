@@ -27,7 +27,7 @@ channel, and a frame was saved 15 to 18 seconds later.
 | NewPipe | 0.29.3 | 2 | Opens |
 | ScriptWidget | 1.1.1 | 1 | Opens. Its first widget preview takes about two minutes |
 | Tasks | 15.14 | 4 | Opens |
-| Termux | from F-Droid, build 1002 | 2 | Opens, and asks for a permission |
+| Termux | from F-Droid, build 1002 | 2 | Opens, and asks for a permission. Tried further on 30 November 2026: its packages are unpacked, but its programs do not run, because they are built for 4 KB pages and Android here has 16 KB pages |
 | Wikipedia | r/50616 | 4 | Opens; search and the home feed work. Articles needed a WebView, which Android has since 1.6; the app itself was not tried again |
 | DuckDuckGo | 5.301.1 | 10 | Did not open: it is a browser and needs a WebView, which Android has since 1.6; not tried again. In 1.3 it stopped Android: see below |
 | Feeder | from F-Droid, build 4191 | 2 | Opens. In 1.3 it stopped Android: see below |
@@ -44,7 +44,7 @@ to two minutes for the slow ones.
 | App | Version | Its own native libraries | Result |
 | --- | --- | --- | --- |
 | App Manager | 4.1.1 | 4 | Opens, and asks for a permission |
-| Aurora Store | 4.8.4 | 1 | Opens, at its welcome screen |
+| Aurora Store | 4.8.4 | 1 | Opens, at its welcome screen. Tried further on 30 November 2026 on an iPhone 14: signed in anonymously, it installed Google Authenticator from Google Play, which then opened |
 | Binary Eye | 1.75.7 | 3 | Opens, at its welcome screen |
 | Breezy Weather | 6.2.2 | 3 | Opens |
 | Fennec (Firefox from F-Droid) | 160.0.0 | 15 | Opens, at its welcome screen, after one and a half to two minutes |

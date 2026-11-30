@@ -5228,8 +5228,13 @@ bool ProbeLinux::fileCall(Machine& machine) {
             if (!directoryExists(backing.substr(0, backing.rfind('/')))) x[0] = uint64_t(-2);
             else if (links.contains(backing) || find(backing, 0)) x[0] = uint64_t(-17);
             else if (!writablePath(logical)) x[0] = uint64_t(-30);
-            else if (userId() != 0) x[0] = uint64_t(-13);
-            else if (links.size() - ext4LinkCount >= maxGuestLinks) x[0] = uint64_t(-28);
+            // An app makes them in its own directories (Termux's packages are full of them); in the
+            // shared storage, as on a phone, only root does.
+            else if (userId() != 0 && (backing == sharedStorageRoot || inside(backing, sharedStorageRoot)))
+                x[0] = uint64_t(-1);
+            else if (!canAccessParent(backing, true)) x[0] = uint64_t(-13);
+            // Apps leave room for root's: Android's own links are made as root.
+            else if (links.size() - ext4LinkCount >= maxGuestLinks - (userId() ? 1024 : 0)) x[0] = uint64_t(-28);
             else {
                 links.emplace(backing, Link{*target, current->fsCreateContext});
                 x[0] = 0;
@@ -8360,7 +8365,9 @@ bool ProbeLinux::execProcess(Machine& machine) {
         wakePollers();
     } catch (const std::bad_alloc&) {
         x[0] = noMemory;
-    } catch (const std::runtime_error&) {
+    } catch (const std::runtime_error& error) {
+        captureLog(androidOutput, recentAndroidOutput, 128 * 1024,
+                   std::string("Nestvane: cannot run ") + *filename + ": " + error.what() + "\n");
         x[0] = uint64_t(-8);
     }
     return true;
