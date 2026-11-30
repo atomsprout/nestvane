@@ -206,7 +206,7 @@
 
 顺序按对用户的影响排：先做能让人一眼看出“iPhone 上原来做不到”的两项（microG、Termux），再解决应用打不开，最后是慢和不顺手。microG 要重新构建 Android，构建机为它先恢复一次；其余要重建的几项仍集中在 1.31。天数按前几个版本的节奏估，不是承诺。每个版本照旧：发布前在 iPhone 14 上过开机门槛（5% 以内算持平），iPad Air、iPhone 17 Pro 接着时也测；回归 25/25；数字写进发布说明。
 
-## 1.26 microG：签名伪装（约 1–2 天）
+## 1.26 microG：签名伪装（已发布，2026-11-30）
 
 microG 是 Google 服务的开源替代，用户自己装。它要冒充 Google 服务的签名，需要 Android 支持“签名伪装”；现在没有（`cmd package list permissions` 里没有 `FAKE_PACKAGE_SIGNATURE`，2026-11-30 查过）。Google 自己的服务不打包。
 
@@ -214,8 +214,8 @@ microG 是 Google 服务的开源替代，用户自己装。它要冒充 Google 
 - [x] `experiments/aosp/patch.py` 改 `ComputerEngine`（权限改由 `fixtures/permissions` 声明，框架清单不动），做法和 LineageOS 一样：`android.permission.FAKE_PACKAGE_SIGNATURE`（危险级，用户给）；`ComputerEngine.generatePackageInfo` 里，应用有这个权限、清单里有 `fake-signature` 时，返回那个签名（`signatures` 和 `signingInfo` 都换）
 - [x] 只重新构建 `services`，带原来的预编译；在 Mac 上翻译变了的 32 个系统服务的预编译文件
 - [x] microG 自检里签名伪装通过；没授权的应用拿到的仍是真签名（2026-11-30，iPhone 14）
-- [ ] 一个要 Google 服务的应用能用（先试推送或登录；设备注册会向 Google 发设备信息，等用户定）
-- [ ] 发版前：开机和 1.25 轮流测（这次开着 microG 慢 4.7%，停用那轮被打断不算数）；回归 25/25；iPad Air 上也装一遍
+- [ ] 一个要 Google 服务的应用能用（先试推送或登录；设备注册会向 Google 发设备信息，等用户定）：1.26 没试，移到以后
+- [x] 发版前：开机检查用和基线一样的 8 个应用（测试装的 5 个先卸掉）：7341 毫秒，基线 7218，慢 1.7%，算持平，不记为基线；回归 25/25，没有后台应用被结束；发布构建上装回 microG，自检照样通过；iPad Air 上装了
 
 ## 1.27 Termux：4 KB 页的程序（约 1–2 天）
 

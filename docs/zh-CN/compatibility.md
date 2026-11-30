@@ -40,6 +40,7 @@
 | 应用 | 版本 | 自带原生库 | 结果 |
 | --- | --- | --- | --- |
 | App Manager | 4.1.1 | 4 个 | 能打开，询问权限 |
+| microG 服务和 Companion | 0.3.18 | 2 个 | 从 microG 自己的仓库下载，2026-11-30 在 iPhone 14 上用 1.26 手动装上：授予“伪装软件包签名”后两个都通过 microG 的自检。没试登录 Google 账号和推送 |
 | Aurora Store | 4.8.4 | 1 个 | 能打开，停在欢迎页。2026-11-30 在 iPhone 14 上再试：匿名登录后从 Google Play 装上 Google Authenticator，能打开 |
 | Binary Eye | 1.75.7 | 3 个 | 能打开，停在欢迎页 |
 | Breezy Weather | 6.2.2 | 3 个 | 能打开 |
