@@ -27,7 +27,7 @@ channel, and a frame was saved 15 to 18 seconds later.
 | NewPipe | 0.29.3 | 2 | Opens |
 | ScriptWidget | 1.1.1 | 1 | Opens. Its first widget preview takes about two minutes |
 | Tasks | 15.14 | 4 | Opens |
-| Termux | from F-Droid, build 1002 | 2 | Opens, and asks for a permission. Tried further on 30 November 2026: its packages are unpacked, but its programs do not run, because they are built for 4 KB pages and Android here has 16 KB pages |
+| Termux | 0.118.3 from F-Droid, build 1002 | 2 | Works since 1.28 (iPad Air): the first start installs its packages, the shell shows its prompt, `pkg install python` installs Python 3.14, which runs; everything it runs is interpreted, so it is slow (a sum to a million in Python, about 15 s) |
 | Wikipedia | r/50616 | 4 | Opens; search and the home feed work. Articles needed a WebView, which Android has since 1.6; the app itself was not tried again |
 | DuckDuckGo | 5.301.1 | 10 | Did not open: it is a browser and needs a WebView, which Android has since 1.6; not tried again. In 1.3 it stopped Android: see below |
 | Feeder | from F-Droid, build 4191 | 2 | Opens. In 1.3 it stopped Android: see below |

@@ -61,6 +61,9 @@ for the app** gives that code the system it expects.
 - **Android 17 boots to its launcher** in about 7 seconds, and 15 to 17 the first time after installing or updating: the real `init`, `zygote`,
   `system_server`, SurfaceFlinger, Launcher3, Settings and Files.
 - **APK files install and run.** Open an APK with Nestvane from another app, or choose *Install APK…*.
+- **Termux.** Its command line, `pkg` and the packages it installs work: `pkg install python` installs Python 3.14,
+  which runs. Ctrl-C interrupts a command, and the shell has job control. Everything Termux runs is interpreted, so it is
+  slow (see below).
 - **App stores.** F-Droid, the store of free and open-source apps, is there from the start. Turn on *Google services*
   in Nestvane's Settings and microG, an open-source stand-in for Google Play services, and Aurora Store, which installs
   apps from Google Play, come too; neither is made by Google. Android here supports signature spoofing, so microG passes
@@ -102,8 +105,9 @@ for the app** gives that code the system it expects.
   but the home screen's search box lies over the icons of the dock.
 - **Google's own apps and Play services** are not included; this is AOSP. microG stands in for Play services when you
   turn it on, and apps that need them may work through it; few have been tried.
-- **Termux** installs its packages but does not reach its command line yet: our Android keeps four registers for itself
-  that its `setjmp` does not save, and Termux's programs use them. Next on the list.
+- **Programs that Termux installs are slow**: none of them is translated, so all of their code is interpreted. A
+  one-line Python sum to a million takes about 15 seconds; installing Python with `pkg` took about 35 minutes, most of it
+  Python compiling its own library.
 - **Apps with heavy native code are slow**: an app's own native libraries are interpreted, now about twice as fast
   as before and on a core of their own, but still far from native speed.
 
@@ -153,6 +157,7 @@ Version 1.25, on an iPhone 14 (iOS 17.3.1) unless noted. The running record, wit
 | Apps that open, of 104 installed from APK | 88 |
 
 1.26 and 1.27 measured level with these: 7.3 s to the launcher on the iPhone 14 (1.26), 7.6 s on the iPad Air (1.27).
+1.28 is faster on the iPad Air: 6.5 s (6504 ms, with 38 apps).
 
 ## Requirements
 

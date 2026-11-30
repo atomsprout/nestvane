@@ -229,7 +229,7 @@ Termux 挪到 1.28（用户 2026-11-30 定）；为它做的几处通用修复�
 - [x] 发版前：开机检查（iPad Air，iPhone 14 用户在用）、回归
 - 没做：通过内置的 microG 登录 Google 账号、Aurora 用这个账号装应用（1.26 手动装的 microG 在 iPhone 17 Pro 上登录成功过）；开关打开后多占的内存没有单独量（1.26 量的是约 0.17 GB）
 
-## 1.28 Termux；探索不要付费账号（软件 MMU）（约 3–5 天）
+## 1.28 Termux（已发布，2026-11-30）；探索不要付费账号（软件 MMU）
 
 用户 2026-11-30 定：同类项目做到了不靠付费账号，重新评估。2026-11-24 量过一次，结论是照当时的设计不可行（不带两项能力时可访问的地址只有 5–6 GiB，到桌面要约 34 GiB；软件 MMU 的两级页表在访存密的代码上慢约 1.27 倍），见 `results/G0.md` 的“先量 2.0”和 PLAN.md 的“待办：软件 MMU”。这次只量、做原型，不改发布的代码；做得到就排成 2.0（付费账号照样走现在的快路，免费签名走新路），做不到写清楚卡在哪。
 
@@ -238,8 +238,9 @@ Termux 挪到 1.28（用户 2026-11-30 定）；为它做的几处通用修复�
 - [ ] 到桌面要的每一块怎么压进去：翻译后的代码约 2.6 GB、代码跳转表约 3.3 GiB（只占地址）、系统镜像的映射约 1.5 GB、每个客体进程各一份的地址（几十个进程）；所有进程共用一个内存池、每进程一张页表时一共要多少
 - [ ] 慢多少：按页查表的访问序列做一个小原型（Mac 上的基准，再到 iPhone 14 上跑一段翻译后的代码），和现在按 1 MiB 查平表比
 - [ ] 验收：一张表和一个结论写进 `results/G0.md`（能不能做、开机估计多久、多久做完）；由用户定做不做 2.0
-- [ ] Termux（从 1.27 挪来，用户 2026-11-30 定）：1.27 修好的部分见 1.27 一节，第二阶段的脚本现在能跑起来。卡在：Termux 的 bash 从嵌套函数 `return` 后崩溃（`execute_shell_function` 里 x27 是 0）。原因是 Nestvane 的 Android 把 x25–x28 留给运行时，`setjmp`/`longjmp` 不存也不恢复它们（`experiments/aosp/patch.py`），而别处编的程序会在那里放自己的值。已写好的修法在分支 `termux-setjmp`：一个自带完整 `setjmp`/`longjmp` 的小库（`fixtures/android17-setjmp.S`），内核层 exec 没有翻译的程序时把它放进 `LD_PRELOAD`。还没在设备上试。之后：`/dev/tty` 和控制终端（现在 Termux 提示没有作业控制）、给符号链接改属主（tar 报错）、`pkg install python`
-- [ ] Termux 的验收：第一次打开能装完基础包，进到命令行；`pkg install python` 装上，跑一段 Python；记下多快。应用进程里没有翻译的库若用 x25–x28 又用 `setjmp`，也是同一个问题，那里没有经过 exec，要另想办法
+- [x] Termux（从 1.27 挪来，用户 2026-11-30 定）：iPad Air 上第一次打开装完基础包，shell 出提示符（有作业控制），`pkg install python` 装上 Python 3.14 并能运行，Ctrl-C 能打断命令。补上的：给没有翻译的程序预加载保住 x25–x28 的 `setjmp`（`fixtures/android17-setjmp.S`）；路径上缺的目录回 ENOENT（以前 EACCES，Java 的 mkdirs 放弃）；按 4 KB 排的段落在已映射的页里也合并；文件上不认识的 ioctl 回 EOPNOTSUPP/ENOTTY；控制终端、`/dev/tty`、作业控制的 ioctl、ISIG；`kill` 支持更多信号；POSIX 定时器（SIGEV_THREAD_ID 仍不做，lmkd 照旧）；打开管道的 `/proc/self/fd/N`；ppoll/pselect6 的临时信号屏蔽；SIGCONT；会话结束后终端放开；`PR_GET/SET_THP_DISABLE`
+- [x] Termux 的验收（2026-11-30，iPad Air）：一行 Python（版本、`sum(range(10**6))`、sha256）14.9 秒，结果和 Mac 上一致；装 Python（含 clang、llvm 等 20 个包，96.8 MB）约 35 分钟，大半是 Python 编译标准库。慢是因为 Termux 的程序全部解释执行
+- [ ] Termux 还没做的：应用进程（不经 exec）里没有翻译的库若用 x25–x28 又用 `setjmp`，也是同一个问题；SIGSTOP/SIGTSTP（Ctrl-Z）不做；给符号链接改属主
 
 ## 1.29 自带大型原生库的应用稳定打开（约 1–2 天）
 

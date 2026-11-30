@@ -58,6 +58,7 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
 - **Android 17 启动到桌面**：约 7 秒，安装或更新后的第一次约 15 到 17 秒。运行的是原版的 `init`、`zygote`、`system_server`、
   SurfaceFlinger、Launcher3、Settings 和 Files。
 - **安装并运行 APK**：从别的 App 用 Nestvane 打开 APK，或者在 Nestvane 里选 *Install APK…*。
+- **Termux**：命令行、`pkg` 和它装的包都能用，`pkg install python` 装上 Python 3.14 并能运行。Ctrl-C 能打断命令，shell 有作业控制。Termux 跑的东西全是解释执行，所以慢（见下）。
 - **应用商店**：F-Droid（自由开源应用的商店）一开始就在。在 Nestvane 的设置里打开 *Google services*，还会带上 microG（Google Play 服务的开源替代）和 Aurora Store（从 Google Play 装应用），两者都不是 Google 做的。这里的 Android 支持签名伪装，microG 自检能通过，也已经用它登录过 Google 账号。建议用不常用的账号：Google 可能限制这样使用的账号。
 - **联网**：Android 应用使用 iPhone 的 Wi-Fi 或蜂窝网络。
 - **共享文件**：Android 的共享存储是“文件”App 里的一个真实文件夹（*我的 iPhone → Nestvane → Android*）。
@@ -81,7 +82,7 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
 - **VP9、AV1 的硬件解码和所有硬件编码**：这些仍是软件做的。相机只有 640×480。
 - **iPad 上的平板布局**：在 iPad 上 Android 按手机的方式排版，画面清晰、铺满屏幕。App 的 Settings 里有一个试验性的 Tablet layout 开关：1.25 在 iPad Air 上能开机、应用能显示，但桌面的搜索框压在底栏图标上。
 - **Google 自己的应用和 Play 服务**不带，这是 AOSP。打开 microG 后它可以替代 Play 服务，依赖它的应用有可能用起来，试过的还不多。
-- **Termux** 能装好基础包，但还进不了命令行：我们的 Android 把四个寄存器留给自己，它的 `setjmp` 不保存它们，而 Termux 的程序会用。下一步就做。
+- **Termux 装的程序很慢**：它们都没有翻译，全部解释执行。一行 Python 从 0 加到一百万要约 15 秒；用 `pkg` 装 Python 约 35 分钟，大半是 Python 编译它自己的库。
 - **自带大量原生代码的应用很慢**：应用自己的原生库是解释执行的，比以前快了约一倍，也能用上单独的核，但离原生的速度还很远。
 
 完整的清单和背后的测量数据见 [docs/zh-CN/status.md](docs/zh-CN/status.md)。
@@ -128,7 +129,7 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
 | 翻译的模块 | 约 1230 个，分在 12 个 framework 里 |
 | 用 APK 装上的 104 个应用里能打开的 | 88 个 |
 
-1.26 和 1.27 测出来和这些持平：iPhone 14 上 7.3 秒到桌面（1.26），iPad Air 上 7.6 秒（1.27）。
+1.26 和 1.27 测出来和这些持平：iPhone 14 上 7.3 秒到桌面（1.26），iPad Air 上 7.6 秒（1.27）。1.28 在 iPad Air 上更快：6.5 秒（6504 毫秒，装 38 个应用）。
 
 ## 运行要求
 
