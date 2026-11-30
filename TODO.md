@@ -217,11 +217,16 @@ microG 是 Google 服务的开源替代，用户自己装。它要冒充 Google 
 - [ ] 一个要 Google 服务的应用能用（先试推送或登录；设备注册会向 Google 发设备信息，等用户定）：1.26 没试，移到以后
 - [x] 发版前：开机检查用和基线一样的 8 个应用（测试装的 5 个先卸掉）：7341 毫秒，基线 7218，慢 1.7%，算持平，不记为基线；回归 25/25，没有后台应用被结束；发布构建上装回 microG，自检照样通过；iPad Air 上装了
 
-## 1.27 Termux：4 KB 页的程序，内置 microG（约 2–3 天）
+## 1.27 Termux：4 KB 页的程序；内置 F-Droid、microG 和 Aurora Store（约 2–3 天）
 
 - [ ] 内置 microG（用户 2026-11-30 定）：把 microG 的 Services 和 Companion（Apache 2.0，从 microG 自己的仓库取，核对哈希）放进系统分区，签名伪装权限预先给好，用户不用自己下载、安装、授权。默认关：Nestvane 的 iOS 设置里加开关，关着时两个包停用，不占内存、不影响开机、不联系 Google；设备注册仍由用户在 microG 里自己打开。不用重建 Android。随包附上 microG 的许可和来源
 - [ ] Aurora Store 和 microG 一起内置（用户 2026-11-30 定）：同一个开关，默认关，打开后两样都在。Aurora 是 GPL-3.0：从 F-Droid 取官方构建、核对哈希，随包附许可，发布说明写明源码在哪。它走的是 Google Play 的非公开接口，用 Google 账号登录有被 Google 限制的可能，发布说明里写上；匿名登录也能用
-- [ ] 内置 microG 的验收：开关关着时开机按 5% 的规则检查（和 1.26 同样的 8 个应用）；打开后自检通过、能登录 Google 账号（1.26 在 iPhone 17 Pro 上手动装的已登录成功），Aurora 能用这个账号登录并装上一个应用；记下安装包多大、打开后多占多少内存
+- [ ] 打开 microG 和 Aurora 的开关时先提示，用户确认后才打开（用户 2026-11-30 定）。草稿，按 App 的语言显示：
+  - 标题：“打开 Google 服务（microG 和 Aurora Store）？”
+  - 正文：“microG 是 Google 服务的开源替代，Aurora Store 用来从 Google Play 装应用，两者都不是 Google 的官方应用。在 microG 里打开设备注册或登录账号后，设备信息会发给 Google；Aurora 用的是 Google Play 的非公开接口，Google 可能限制这样使用的账号。建议用一个不常用的 Google 账号，或者在 Aurora 里匿名登录。随时可以在这里关掉。”
+  - 按钮：“打开”和“取消”。开关下面常驻一行小字：“建议用不常用的 Google 账号”
+- [ ] 内置 F-Droid（用户 2026-11-30 定，默认打开）：官方构建（GPL-3.0），从 F-Droid 取、核对哈希，随包附许可、发布说明写明源码；连它的特权扩展（F-Droid Privileged Extension）一起放进系统分区，装应用和自动更新不用每次确认。不联系 Google，不需要账号。不常驻后台，开机检查时它也在
+- [ ] 内置 microG 的验收：开关关着时开机按 5% 的规则检查（和 1.26 同样的 8 个应用）；打开后自检通过、能登录 Google 账号（1.26 在 iPhone 17 Pro 上手动装的已登录成功），Aurora 能用这个账号登录并装上一个应用；F-Droid 默认在桌面上，装一个应用不用确认、能自动更新；打开开关时先出提示；记下安装包多大、打开后多占多少内存
 
 - [ ] Termux：基础包已能解压（应用能建符号链接了），里面的程序按 4 KB 页对齐，加载器拒绝（“overlapping ELF segments”）。要让加载器接受 4 KB 对齐的程序，并让 Android 的链接器对这类库用 16 KB 兼容方式加载；之后试 `pkg install python`
 - [ ] 验收：Termux 第一次打开能装完基础包，进到命令行；`pkg install python` 装上，跑一段 Python；记下多快
