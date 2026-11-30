@@ -221,6 +221,7 @@ microG 是 Google 服务的开源替代，用户自己装。它要冒充 Google 
 
 - [ ] 内置 microG（用户 2026-11-30 定）：把 microG 的 Services 和 Companion（Apache 2.0，从 microG 自己的仓库取，核对哈希）放进系统分区，签名伪装权限预先给好，用户不用自己下载、安装、授权。默认关：Nestvane 的 iOS 设置里加开关，关着时两个包停用，不占内存、不影响开机、不联系 Google；设备注册仍由用户在 microG 里自己打开。不用重建 Android。随包附上 microG 的许可和来源
 - [ ] Aurora Store 和 microG 一起内置（用户 2026-11-30 定）：同一个开关，默认关，打开后两样都在。Aurora 是 GPL-3.0：从 F-Droid 取官方构建、核对哈希，随包附许可，发布说明写明源码在哪。它走的是 Google Play 的非公开接口，用 Google 账号登录有被 Google 限制的可能，发布说明里写上；匿名登录也能用
+- [x] 签名缺权限时直接说（用户 2026-11-30 定）：网友反馈 1.26 “启动不起来”，诊断里 iOS 给的地址上限只有 16.5 GB（带扩展虚拟寻址时是 67.6 GB），翻译后的代码用不了，全部解释执行，zygote 预加载到第 440 秒才开始。现在每次打开 App 时地址上限不到 32 GB 就弹出提示：缺哪两项能力、要付费账号，“How to Sign”打开 docs/installing.md；Android 照样启动。`NESTVANE_TEST_SMALL_ADDRESS_SPACE=1` 假装缺权限，iPhone 14 上看过（`results/signing-alert-iphone14.png`），正常签名时不弹
 - [ ] 打开 microG 和 Aurora 的开关时先提示，用户确认后才打开（用户 2026-11-30 定）。草稿，按 App 的语言显示：
   - 标题：“打开 Google 服务（microG 和 Aurora Store）？”
   - 正文：“microG 是 Google 服务的开源替代，Aurora Store 用来从 Google Play 装应用，两者都不是 Google 的官方应用。在 microG 里打开设备注册或登录账号后，设备信息会发给 Google；Aurora 用的是 Google Play 的非公开接口，Google 可能限制这样使用的账号。建议用一个不常用的 Google 账号，或者在 Aurora 里匿名登录。随时可以在这里关掉。”

@@ -482,6 +482,21 @@ void AppendMemoryUsage(std::string& report) {
         report += "  iOS address range: " + std::to_string(memory.min_address) + " to " + std::to_string(memory.max_address) +
                   ", virtual size " + std::to_string(memory.virtual_size) + "\n";
 }
+
+// The highest address iOS lets the app use. With the Extended Virtual Addressing capability it is
+// about 63 GiB (67645734912 on an iPhone 14, an iPhone 15 Pro and an iPad Air); without it, as when the
+// IPA is signed with a free Apple ID, about 16 GiB, and translated code has no room: Android is then
+// interpreted, many times slower, and seems not to start at all. 0 when iOS does not say.
+// NESTVANE_TEST_SMALL_ADDRESS_SPACE=1 pretends to be the second case.
+uint64_t HighestAddress() {
+    if (NSProcessInfo.processInfo.environment[@"NESTVANE_TEST_SMALL_ADDRESS_SPACE"]) return 16508780544;
+    task_vm_info_data_t memory{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&memory), &count) != KERN_SUCCESS ||
+        count < TASK_VM_INFO_REV2_COUNT)
+        return 0;
+    return memory.max_address;
+}
 } // namespace
 
 // The rate Android composes at and the app looks for frames at: 60 a second, or 120 on a screen that
@@ -1550,6 +1565,25 @@ static void AskForRoot(NSString* name) {
         [defaults setObject:version forKey:UpdateToldKey];
         [owner showApkStatus:[NSString stringWithFormat:@"Nestvane %@ is out. It’s in Settings when you want it.", version] transient:YES];
     });
+    // Signed without Extended Virtual Addressing, Android would take a quarter of an hour or more to
+    // start and the person would only see it hang; say why at every launch, and let Android start anyway.
+    if (const uint64_t highest = HighestAddress(); highest && highest < (uint64_t{32} << 30)) {
+        NSLog(@"Nestvane: only %llu bytes of address space; signed without Extended Virtual Addressing?", highest);
+        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Signed Without the Capabilities Nestvane Needs"
+            message:[NSString stringWithFormat:@"iOS gives this copy of Nestvane %.0f GB of addresses, where it needs about 64 GB. "
+                                               @"Without them Android's code cannot run as translated and is interpreted instead: Android "
+                                               @"takes a quarter of an hour or more to start, and may never reach its home screen.\n\n"
+                                               @"Sign the IPA with a paid Apple Developer Program membership and the Extended Virtual "
+                                               @"Addressing and Increased Memory Limit capabilities. A free Apple ID cannot give them.",
+                                               double(highest) / 1e9]
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"How to Sign" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+            [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://github.com/atomsprout/nestvane/blob/main/docs/installing.md"]
+                                             options:@{} completionHandler:nil];
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+    }
     // NESTVANE_TEST_BACKUP=export writes a backup to backup-test.aar in Documents before Android
     // starts, and =import restores that file; what came of it is in backup-test.txt.
     if (NSString* test = NSProcessInfo.processInfo.environment[@"NESTVANE_TEST_BACKUP"]) {

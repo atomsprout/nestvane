@@ -22,7 +22,8 @@ Virtual Addressing is given to paid developer accounts only, and without
 it Nestvane cannot reserve the address space its translated code needs, so it falls back to interpreting every
 instruction. We tried it: signed without the two capabilities, on an iPhone 15 Pro, Android had not reached its home
 screen after five minutes, against about 10 seconds with them. An app signed with a free Apple ID also stops working
-after 7 days.
+after 7 days. Since 1.27 the app says so when it opens: if iOS gives it less than 32 GB of addresses, an alert names the
+capabilities that are missing.
 
 ## Ways to install
 
