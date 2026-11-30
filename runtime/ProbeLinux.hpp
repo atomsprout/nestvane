@@ -1174,6 +1174,15 @@ private:
         // next, and how long after that again.
         std::optional<std::chrono::steady_clock::time_point> alarmAt;
         std::chrono::microseconds alarmEvery{};
+        // POSIX timers (timer_create) that send a signal to the process: what it is, the value it carries,
+        // when it goes off next and how often after that.
+        struct PosixTimer {
+            uint32_t signal = 14, clock = 0;
+            uint64_t value = 0;
+            std::optional<std::chrono::steady_clock::time_point> at;
+            std::chrono::nanoseconds every{};
+        };
+        std::map<int32_t, PosixTimer> posixTimers;
         int oomScoreAdjustment = 0, minimumOomScoreAdjustment = 0;
         std::array<uint32_t, 3> userIds{}, groupIds{}; // real, effective, saved
         std::vector<uint32_t> groups;

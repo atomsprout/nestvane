@@ -2262,6 +2262,24 @@ uint64_t ProbeLinux::open(const Machine& machine, const std::string& path, uint3
     constexpr uint32_t supported = 0x80000 | noFollow | direct | pathOnly | 0x20000 | 0x800 | 0x400 | 0x100 |
                                    directory | truncate | create | exclusive | 3;
     if ((flags & ~supported) || (flags & 3) == 3) return invalid;
+    // /proc/self/fd/N (and /dev/fd/N) of a pipe, a socket or a terminal opens what that descriptor has,
+    // as on Linux: bash's process substitution, <(...), hands a command /dev/fd/63 that is a pipe.
+    if (const auto named = followLinks(path, false); named && named->starts_with("/proc/self/fd/")) {
+        uint32_t number = 0;
+        const std::string_view digits = std::string_view(*named).substr(sizeof("/proc/self/fd/") - 1);
+        const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), number);
+        if (parsed.ec == std::errc{} && parsed.ptr == digits.data() + digits.size()) {
+            const auto found = descriptors().find(number);
+            if (found != descriptors().end() && (found->second.pipe || found->second.socket || found->second.pty)) {
+                const auto fd = freeDescriptor();
+                if (fd == descriptorCapacity) return uint64_t(-24);
+                auto copy = found->second;
+                copy.flags = (copy.flags & ~uint32_t(0x80000)) | (flags & 0x80000);
+                descriptors().emplace(fd, std::move(copy));
+                return fd;
+            }
+        }
+    }
     const auto logical = followLinks(path, !(flags & noFollow));
     if (!logical || ((flags & noFollow) && resolve(*logical))) return uint64_t(-40);
     const auto pathname = backingPath(*logical);
@@ -7382,6 +7400,7 @@ bool ProbeLinux::forkProcess(Machine& machine) {
     // A timer belongs to the process that set it.
     child.process->alarmAt.reset();
     child.process->alarmEvery = {};
+    child.process->posixTimers.clear();
     child.process->childSignal.reset();
     child.process->pendingSignals.clear();
     child.process->cpuTime = child.process->reapedCpuTime = {};
@@ -8813,16 +8832,16 @@ bool ProbeLinux::endCachedApp(int minimumAdjustment, std::string_view reason) {
 // The signals delivered as SIGTERM always was: ignored, they do nothing; caught, a thread of the process
 // that does not hold them back runs the handler; otherwise SIGHUP, SIGINT, SIGUSR1, SIGUSR2, SIGPIPE,
 // SIGALRM and SIGTERM end the process, and SIGCHLD, SIGURG and SIGWINCH, which Linux ignores by default,
-// do nothing.
+// do nothing, nor does SIGCONT, as no process is ever stopped here.
 bool ProbeLinux::catchableSignal(uint32_t signal) {
     return signal == 1 || signal == 2 || signal == 10 || signal == 12 || signal == 13 || signal == 14 ||
-           signal == 15 || signal == 17 || signal == 23 || signal == 28;
+           signal == 15 || signal == 17 || signal == 18 || signal == 23 || signal == 28;
 }
 
 // Leaves in `victims` only the processes the signal ends. False when a process would have to keep the
 // signal until one of its threads lets it through, which is not done here.
 bool ProbeLinux::handOverSignal(std::map<uint64_t, std::shared_ptr<Process>>& victims, uint32_t signal) {
-    const bool ignoredByDefault = signal == 17 || signal == 23 || signal == 28;
+    const bool ignoredByDefault = signal == 17 || signal == 18 || signal == 23 || signal == 28;
     std::erase_if(victims, [&](const auto& item) {
         const auto action = item.second->signalActions[signal][0];
         return action == 1 || (!action && ignoredByDefault);
@@ -10541,6 +10560,58 @@ void ProbeLinux::fireAlarms(std::chrono::steady_clock::time_point now,
             }
             break;
         }
+    }
+    // POSIX timers, the same way, each with its own signal and with SI_TIMER's information.
+    std::vector<std::pair<Process*, uint32_t>> endedByTimer;
+    for (const auto& [id, process] : processes) {
+        for (auto& [timerId, timer] : process->posixTimers) {
+            if (!timer.at) continue;
+            if (*timer.at > now) {
+                if (!next || *timer.at < *next) next = timer.at;
+                continue;
+            }
+            if (timer.every.count() > 0) {
+                while (*timer.at <= now) *timer.at += std::chrono::duration_cast<std::chrono::steady_clock::duration>(timer.every);
+                if (!next || *timer.at < *next) next = timer.at;
+            } else {
+                timer.at.reset();
+            }
+            const auto signal = timer.signal;
+            if (!signal) continue;  // SIGEV_NONE
+            const auto handler = process->signalActions[signal][0];
+            if (handler == 1 || (handler == 0 && (signal == 17 || signal == 18 || signal == 23 || signal == 28))) continue;
+            if (handler == 0) {
+                if (process->id != pid) endedByTimer.emplace_back(process, signal);
+                continue;
+            }
+            for (auto& [tid, thread] : threads) {
+                if (thread.process.get() != process || thread.wait == Wait::exited || thread.wait == Wait::native ||
+                    (thread.signalMask & (1ULL << (signal - 1)))) continue;
+                if (!thread.pendingSignals.contains(signal)) {
+                    SignalWords info{};
+                    info[0] = signal;
+                    info[2] = uint32_t(-2);  // SI_TIMER
+                    info[4] = uint32_t(timerId);
+                    info[6] = uint32_t(timer.value);
+                    info[7] = uint32_t(timer.value >> 32);
+                    thread.pendingSignals.emplace(signal, info);
+                }
+                break;
+            }
+        }
+    }
+    for (const auto& [process, signal] : endedByTimer) {
+        if (std::ranges::find(ended, process) != ended.end()) continue;
+        recallNativeThreads(process);
+        finishProcess(*process, signal, true);
+        const auto id = process->id;
+        if (current->process.get() == process) {
+            current->wait = Wait::exited;
+            sliceEnd = 0;
+        }
+        std::erase_if(threads, [&](const auto& task) {
+            return task.first != currentTid && task.second.process->id == id;
+        });
     }
     for (Process* process : ended) {
         recallNativeThreads(process);
@@ -13689,6 +13760,79 @@ bool ProbeLinux::syscall(Machine& machine) {
                 process.alarmEvery = seconds(wanted[0]) + microseconds(wanted[1]);
                 if (x[1] && first.count() > 0) process.alarmAt = steady_clock::now() + first;
                 else process.alarmAt.reset();
+                sliceEnd = 0;  // the scheduler has a new time to wake for
+            }
+            x[0] = 0;
+            break;
+        }
+        case 107: case 108: case 109: case 110: case 111: { // timer_create, _gettime, _getoverrun, _settime, _delete
+            using namespace std::chrono;
+            auto& process = *current->process;
+            if (number == 107) {
+                // A timer that signals the process (SIGEV_SIGNAL, or no sigevent: SIGALRM) or does nothing
+                // (SIGEV_NONE). One for a chosen thread (SIGEV_THREAD_ID, Android's lmkd asks so) is not
+                // done: the caller waits, as it did before there were any.
+                if (x[0] > 11) { x[0] = invalid; break; }
+                Process::PosixTimer timer;
+                if (x[1]) {
+                    std::array<uint32_t, 4> event{};  // sigev_value (8 bytes), sigev_signo, sigev_notify
+                    if (!machine.readInto(x[1], {reinterpret_cast<uint8_t*>(event.data()), sizeof(event)})) { x[0] = uint64_t(-14); break; }
+                    const uint32_t notify = event[3];
+                    if (notify != 0 && notify != 1) return false;
+                    if (notify == 0 && (event[2] == 0 || event[2] > 64)) { x[0] = invalid; break; }
+                    timer.signal = notify == 1 ? 0 : event[2];
+                    timer.value = uint64_t(event[0]) | uint64_t(event[1]) << 32;
+                }
+                timer.clock = uint32_t(x[0]);
+                if (process.posixTimers.size() >= 64) { x[0] = uint64_t(-11); break; }
+                int32_t id = 0;
+                while (process.posixTimers.contains(id)) ++id;
+                if (!writeGuest(machine, x[2], id)) { x[0] = uint64_t(-14); break; }
+                if (!x[1]) timer.value = uint64_t(id);
+                process.posixTimers.emplace(id, timer);
+                x[0] = 0;
+                break;
+            }
+            const auto found = process.posixTimers.find(int32_t(x[0]));
+            if (found == process.posixTimers.end()) { x[0] = invalid; break; }
+            auto& timer = found->second;
+            if (number == 111) { process.posixTimers.erase(found); x[0] = 0; break; }
+            if (number == 109) { x[0] = 0; break; }
+            const auto current = [&] {
+                std::array<int64_t, 4> spec{};  // the interval, then what is left, each as seconds and nanoseconds
+                spec[0] = timer.every.count() / 1'000'000'000;
+                spec[1] = timer.every.count() % 1'000'000'000;
+                if (timer.at) {
+                    const auto left = std::max(nanoseconds{1}, duration_cast<nanoseconds>(*timer.at - steady_clock::now()));
+                    spec[2] = left.count() / 1'000'000'000;
+                    spec[3] = left.count() % 1'000'000'000;
+                }
+                return spec;
+            };
+            const uint64_t report = number == 108 ? x[1] : x[3];
+            if (report) {
+                const auto spec = current();
+                if (!machine.write(report, {reinterpret_cast<const uint8_t*>(spec.data()), sizeof(spec)})) { x[0] = uint64_t(-14); break; }
+            }
+            if (number == 110) {
+                std::array<int64_t, 4> wanted{};
+                if (!machine.readInto(x[2], {reinterpret_cast<uint8_t*>(wanted.data()), sizeof(wanted)})) { x[0] = uint64_t(-14); break; }
+                if (wanted[0] < 0 || wanted[1] < 0 || wanted[1] >= 1'000'000'000 || wanted[2] < 0 || wanted[3] < 0 ||
+                    wanted[3] >= 1'000'000'000) { x[0] = invalid; break; }
+                timer.every = seconds(wanted[0]) + nanoseconds(wanted[1]);
+                auto first = duration_cast<steady_clock::duration>(seconds(wanted[2]) + nanoseconds(wanted[3]));
+                if (first.count() == 0) {
+                    timer.at.reset();
+                } else {
+                    if (x[1] & 1) {  // TIMER_ABSTIME: a time on the timer's clock, read as clock_gettime does
+                        const auto target = nanoseconds(seconds(wanted[2]) + nanoseconds(wanted[3]));
+                        const auto host = steady_clock::now();
+                        const bool realtime = timer.clock == 0 || timer.clock == 5 || timer.clock == 8;
+                        const auto nowOnClock = realtime ? realtimeAt(host) : duration_cast<nanoseconds>(host.time_since_epoch());
+                        first = duration_cast<steady_clock::duration>(std::max(nanoseconds{1}, target - nowOnClock));
+                    }
+                    timer.at = steady_clock::now() + first;
+                }
                 sliceEnd = 0;  // the scheduler has a new time to wake for
             }
             x[0] = 0;
