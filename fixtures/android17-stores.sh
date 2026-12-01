@@ -2,6 +2,15 @@
 
 # Run after every boot, as root: what the app stores that come with Nestvane (tools/add-store-apps.sh)
 # need and would otherwise ask for one by one.
+# F-Droid is installed once, as an ordinary app: until the person opens it, it stays stopped and costs a
+# start nothing, which as a system app it did not. Removed by the person, it is not put back.
+if [ "$(/system/bin/cmd settings get global nestvane_fdroid)" != "1" ]; then
+    if ! /system/bin/cmd package path org.fdroid.fdroid > /dev/null 2>&1; then
+        apk=/system/etc/nestvane/FDroid.apk
+        /system/bin/cmd package install -S "$(/system/bin/stat -c %s "$apk")" < "$apk"
+    fi
+    /system/bin/cmd settings put global nestvane_fdroid 1
+fi
 # F-Droid may install the apps the person picks in it; Android still asks before each new app, and lets
 # it update the apps it installed without asking.
 /system/bin/cmd appops set org.fdroid.fdroid REQUEST_INSTALL_PACKAGES allow

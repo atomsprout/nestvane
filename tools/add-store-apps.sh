@@ -1,6 +1,6 @@
 #!/bin/zsh
-# Puts the app stores Nestvane comes with into the guest root, as apps of the product partition:
-#   F-Droid, always there;
+# Puts the app stores Nestvane comes with into the guest root:
+#   F-Droid, which fixtures/android17-stores.sh installs as an ordinary app after the first start;
 #   microG Services, microG Companion and Aurora Store, which the runtime leaves out of the guest unless
 #   the person has turned on Google services in the app's settings (NESTVANE_GOOGLE_SERVICES=1).
 # Each is the publisher's own build, checked against the hash pinned here (F-Droid's and microG's indexes
@@ -29,9 +29,15 @@ add() {
     echo "$name: $(stat -f %z "$work/$name.apk") bytes"
 }
 
-# F-Droid 2.0.3 (GPL-3.0-or-later; source at https://gitlab.com/fdroid/fdroidclient).
-add FDroid https://f-droid.org/repo/org.fdroid.fdroid_2000053.apk \
-    dac55a0d17b1edf7e7286b48cfbd70c7c52fbb32a00af062c68830a437c47959
+# F-Droid 2.0.3 (GPL-3.0-or-later; source at https://gitlab.com/fdroid/fdroidclient). Not a system app:
+# as one it cost the iPhone 14 a few hundred milliseconds at every start (1.28). fixtures/android17-stores.sh
+# installs it as an ordinary app after the first start, which stays stopped until the person opens it.
+curl -sSfL -o "$work/FDroid.apk" https://f-droid.org/repo/org.fdroid.fdroid_2000053.apk
+echo "dac55a0d17b1edf7e7286b48cfbd70c7c52fbb32a00af062c68830a437c47959  $work/FDroid.apk" | shasum -a 256 -c --quiet
+rm -rf "$root/product/app/FDroid"
+mkdir -p "$root/system/etc/nestvane"
+cp "$work/FDroid.apk" "$root/system/etc/nestvane/FDroid.apk"
+echo "FDroid: $(stat -f %z "$work/FDroid.apk") bytes, installed after the first start"
 # microG Services and Companion 0.3.18 (Apache-2.0; source at https://github.com/microg/GmsCore).
 add MicroGServices https://microg.org/fdroid/repo/com.google.android.gms-252432036.apk \
     1094fa60ace2367ac52bd08d1bd4f33fa8144ba930e355121b28234b8ebbf382
