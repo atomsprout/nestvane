@@ -34,6 +34,24 @@
 不管用哪一种，判断标准都一样：用付费账号并且 App ID 带上两项能力时，Android 大约 10–20 秒到桌面。如果启动画面停留好几分钟，
 说明签名时没有带上 Extended Virtual Addressing。哪些工具对你有效，请告诉我们。
 
+## 打开那两项能力
+
+光交了开发者计划的钱还不够：这两项能力要在 App ID 上打开、写进描述文件，并带进签名，三处缺一处，App 能装上，但 Android 慢得几乎动不了。
+
+1. 登录 [developer.apple.com](https://developer.apple.com/account)，进入 **Certificates, IDs & Profiles → Identifiers**，新建一个明确的 App ID（不要用通配的），或者打开给 Nestvane 用的那个。
+2. 在 **Capabilities** 里勾上 **Extended Virtual Addressing** 和 **Increased Memory Limit**，保存。
+3. 在 **Profiles** 里给这个 App ID 新建一个开发用描述文件，选上你的证书和设备，下载。第 2 步之前做的描述文件里没有这两项，要重新做。
+4. 用这个描述文件按[下面](#签名与安装)的步骤签名，把它的 entitlements 传给 `codesign`。
+5. 装之前先检查签名：
+
+   ```sh
+   codesign -d --entitlements - Payload/Nestvane.app
+   ```
+
+   里面要有 `com.apple.developer.kernel.extended-virtual-addressing` 和 `com.apple.developer.kernel.increased-memory-limit`，都是 `true`。
+
+替你签名的工具（Sideloadly、AltStore、SideStore、Impactor）会自己建 App ID 和描述文件，即使是付费账号也可能不带这两项。用同样的办法检查它们签出来的结果；没有这两项就改成手动签名。装好以后，缺扩展地址时 App 一打开就会提示；More → Export Diagnostics 导出的诊断里也看得到：`iOS address range` 的上限带这项时约 67 GB，不带时约 16 GB。
+
 ## 签名与安装
 
 ```sh

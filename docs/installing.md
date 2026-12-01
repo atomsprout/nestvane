@@ -40,6 +40,31 @@ Whichever you use, the test is the same: with a paid account and both capabiliti
 its home screen in about 10 to 20 seconds. If the start screen stays for minutes, the app was signed without
 Extended Virtual Addressing. Tell us which tools work for you.
 
+## Turning on the two capabilities
+
+Paying for the developer program is not enough on its own: the two capabilities have to be on the App ID, in the
+provisioning profile, and in the signature. If one of the three is missing, the app installs but Android only crawls.
+
+1. Sign in at [developer.apple.com](https://developer.apple.com/account) and open **Certificates, IDs & Profiles →
+   Identifiers**. Make an explicit App ID (not a wildcard), or open the one you use for Nestvane.
+2. Under **Capabilities**, tick **Extended Virtual Addressing** and **Increased Memory Limit**, and save.
+3. Under **Profiles**, make a new development profile for that App ID, with your certificate and your device, and
+   download it. A profile made before step 2 does not have the capabilities: make it again.
+4. Sign with that profile as [below](#signing-and-installing), passing its entitlements to `codesign`.
+5. Check the signature before installing:
+
+   ```sh
+   codesign -d --entitlements - Payload/Nestvane.app
+   ```
+
+   It must list `com.apple.developer.kernel.extended-virtual-addressing` and
+   `com.apple.developer.kernel.increased-memory-limit`, both `true`.
+
+Tools that sign for you (Sideloadly, AltStore, SideStore, Impactor) make their own App ID and profile and may leave
+these out even with a paid account. Check their result the same way; if the keys are missing, sign by hand. Once
+installed, the app says as it opens if Extended Virtual Addressing is missing, and More → Export Diagnostics shows
+it too: `iOS address range` ends near 67 GB with it and near 16 GB without.
+
 ## Signing and installing
 
 ```sh
