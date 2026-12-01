@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <utility>
@@ -38,11 +39,15 @@ public:
     //
     // With `shareable` (one flag per megabyte of guest addresses), the megabytes flagged are first
     // moved to host memory that this space and the copy both point at, read-only to the host, so
-    // that the two do not each reserve host addresses for them. The caller flags megabytes that hold
-    // nothing a program may write and nothing a thread's stack pointer can be in: mappings of files
-    // that are private and not writable. A megabyte stays shared until one side changes what is
-    // mapped there or writes to it (makePrivate); the other side keeps the shared memory.
-    std::unique_ptr<GuestSpace> fork(const std::vector<bool>* shareable = nullptr);
+    // that the two do not each reserve host addresses for them. The caller flags megabytes of private
+    // mappings that no thread's stack is in. A megabyte stays shared until one side changes what is
+    // mapped there or writes to it (makePrivate, which a write's fault in native code also calls); the
+    // other side keeps the shared memory.
+    //
+    // A megabyte that may be written must not be written while it is being moved: the caller flags
+    // such megabytes only when the forking thread is its process's only one, and says so with
+    // `alone`. Then no thread can hold an address of the old place either, which is given back.
+    std::unique_ptr<GuestSpace> fork(const std::vector<bool>* shareable = nullptr, bool alone = false);
     // Whether the megabyte of an address is in memory shared with another space.
     bool shared(uint64_t address) const {
         const uint64_t index = address >> chunkShift;
@@ -127,6 +132,13 @@ public:
         std::vector<uint64_t> used;                        // every address given out so far
     } prelink;
 
+    // Changes whenever host memory behind a backed chunk moves or goes, and differs between spaces.
+    uint64_t generation() const { return generation_.load(std::memory_order_acquire); }
+    // A host address the space no longer has at that place (memory that moved: shared, made private,
+    // retired, or given host memory since), as the host address it has now; the top byte (a tag) kept.
+    // False when `value` is no such address. Main loop only: it reads the lists of runs.
+    bool rebase(uint64_t value, uint64_t& rebased) const;
+
     uint64_t reservedBytes() const { return reserved_; }
     // Host pages behind the space's memory, in bytes: resident, written to, and moved to the compressor.
     struct Usage { uint64_t resident = 0, dirty = 0, swapped = 0; };
@@ -145,7 +157,8 @@ private:
     explicit GuestSpace(void* tables);
     void attach(void* tables);
     Run* runAt(uint64_t guest);
-    bool backRange(uint64_t first, uint64_t last);
+    // With `unpublished`, the table is left as it is and the chunks' offset is given there instead.
+    bool backRange(uint64_t first, uint64_t last, uint64_t* unpublished = nullptr);
     bool back(uint64_t address, uint64_t length);
     void freeChunk(uint64_t index);
     bool chunkEmpty(uint64_t index) const;
@@ -164,6 +177,8 @@ private:
     bool interpreted_ = false;
     struct { uint64_t start = 0, length = 0; } linker_;
     uint64_t reserved_ = 0;
+    std::atomic<uint64_t> generation_{0};
+    void moved();
 
     // Host memory that several spaces point at, unmapped when the last of them goes.
     struct SharedRun {
@@ -178,10 +193,12 @@ private:
     std::vector<Retired> retired_;
     std::vector<uint8_t> sharedBits_; // one bit per megabyte, empty until something is shared
     uint64_t sharedChunks_ = 0, madePrivate_ = 0;
-    void share(const std::vector<bool>& eligible);
-    void retire(uint64_t guest, uint64_t length);
+    bool writableChunk(uint64_t index) const;
+    void share(const std::vector<bool>& eligible, bool release);
+    void retire(uint64_t guest, uint64_t length, bool release = false);
     void setShared(uint64_t index, bool on);
-    void applyProtection(uint64_t guest, uint64_t length, bool readOnly);
+    // With `offset`, for host memory the table does not point at yet.
+    void applyProtection(uint64_t guest, uint64_t length, bool readOnly, uint64_t offset = voidOffset);
     // Before a mapping in a range changes: shared megabytes the range covers whole are let go of
     // (when `drop`), the others are made private.
     void detach(uint64_t address, uint64_t length, bool drop);

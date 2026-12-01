@@ -267,7 +267,7 @@ struct Counters {
     uint64_t runs = 0, syscalls = 0, faults = 0, preemptions = 0, traps = 0, lost = 0, ticks = 0;
     uint64_t faultsBySignal[32] = {};
     uint64_t nativeTime = 0, activationTime = 0, tableBytes = 0;  // mach time units
-    uint64_t unmapped = 0, backed = 0;
+    uint64_t unmapped = 0, backed = 0, privatized = 0, privatizeTime = 0, rebased = 0;
     uint64_t sliceSignals = 0, sliceOutside = 0;
     uint64_t offloads = 0;
     uint64_t interpreterOffloads = 0, workerInterpreted = 0;
@@ -804,6 +804,19 @@ bool load(Machine& machine, NativeContext& context) {
     auto& all = registry();
     auto& cpu = machine.cpu;
     if (cpu.pc < all.low || cpu.pc >= all.high || cpu.pc % 4 || !makePage(cpu.pc)) return false;
+    // Rewritten code keeps the host address it computed in x28 for the next access through the same
+    // register, and x28 is kept across leaving native code. If memory moved meanwhile (shared at a
+    // fork, made private on a write, given host memory), x28 still pointed at the old place: a loop
+    // then faulted on every pass where that place was gone (a start took 16 s), or read what the
+    // memory had held before where it was still there. So x28 follows the memory it pointed at.
+    if (const uint64_t now = machine.space->generation(); cpu.spaceGeneration != now) {
+        uint64_t rebased = 0;
+        if (machine.space->rebase(cpu.x[28], rebased)) {
+            cpu.x[28] = rebased;
+            ++counters.rebased;
+        }
+        cpu.spaceGeneration = now;
+    }
     return loadContext(cpu, *machine.space, machine.dataAddress(cpu.sp), context);
 }
 
@@ -811,6 +824,8 @@ bool load(Machine& machine, NativeContext& context) {
 bool loadOnWorker(const CPU& cpu, const GuestSpace& space, NativeContext& context) {
     auto& all = registry();
     if (cpu.pc < all.low || cpu.pc >= all.high || cpu.pc % 4) return false;
+    // Memory moved since the thread last entered: the main loop looks at x28 first (load).
+    if (cpu.spaceGeneration != space.generation()) return false;
     if (!all.made[(cpu.pc - all.low) * 2 / GuestSpace::page].load(std::memory_order_acquire)) return false;
     return loadContext(cpu, space, cpu.sp & 0x00ff'ffff'ffff'ffffULL, context);
 }
@@ -930,6 +945,28 @@ Exit settle(Machine& machine, const Result& result) {
             address >= 0x10000 && address < GuestSpace::size && space.mapped(address) && space.backed(address) &&
             repairFilePage(result.faultAddress, result.faultAccess))
             return Exit::retry;
+        // A write to a megabyte this process still has as one piece of memory with the process it was
+        // forked from or forked (GuestSpace::fork), which the host keeps read-only: the process gets its
+        // own copy of the megabyte and the access is made again. A write is the only access that faults
+        // there on a page the guest may write. Left to the interpreter it would end the same way, but
+        // a fault in an app also starts a stretch of interpreting, and a process does this a few
+        // hundred times as it starts. It must be done here for an exclusive store, which the interpreter
+        // only reports as failed, without writing: the guest's loop would go round for ever. The fault
+        // address keeps the tag of a tagged pointer in its top byte, which no host address has.
+        if ((result.signal == SIGSEGV || result.signal == SIGBUS) &&
+            space.guestAddress(result.faultAddress & 0x00ff'ffff'ffff'ffffULL, address) &&
+            address < GuestSpace::size && space.shared(address) && space.mapped(address) &&
+            (space.protection(address) & GuestSpace::write)) {
+            try {
+                const uint64_t began = mach_absolute_time();
+                space.makePrivate(address & ~(GuestSpace::chunk - 1), GuestSpace::chunk);
+                counters.privatizeTime += mach_absolute_time() - began;
+                ++counters.privatized;
+                return Exit::retry;
+            } catch (const std::bad_alloc&) {
+                // No host addresses for a copy: the interpreter's write tries again and reports it.
+            }
+        }
         ++counters.faults;
         ++counters.faultsBySignal[result.signal & 31];
         {
@@ -1251,10 +1288,14 @@ uint64_t lastFaultAddress() { return lastFault; }
 
 std::string statistics() {
     std::ostringstream out;
+    static const mach_timebase_info_data_t base = [] { mach_timebase_info_data_t value; mach_timebase_info(&value); return value; }();
+    const auto milliseconds = [&](uint64_t time) { return time * base.numer / base.denom / 1'000'000; };
     size_t active = 0;
     for (const auto& loaded : registry().modules) active += loaded.active;
     out << "  native execution: modules " << active << "/" << registry().modules.size() << ", runs " << counters.runs
         << ", syscalls " << counters.syscalls << ", memory given on first touch " << counters.backed
+        << ", shared megabytes made own on a write " << counters.privatized << " in " << milliseconds(counters.privatizeTime) << " ms"
+        << ", x28 moved along " << counters.rebased
         << ", interpreted after a fault " << counters.faults
         << " (SIGSEGV " << counters.faultsBySignal[SIGSEGV] << ", SIGBUS " << counters.faultsBySignal[SIGBUS]
         << ", SIGILL " << counters.faultsBySignal[SIGILL] << ", SIGTRAP " << counters.faultsBySignal[SIGTRAP]
@@ -1284,8 +1325,6 @@ std::string statistics() {
             << "; went back into the interpreted code after a fault " << counters.workerReentered.load(std::memory_order_relaxed)
             << ", by returning " << counters.workerReturned.load(std::memory_order_relaxed) << '\n';
     }
-    static const mach_timebase_info_data_t base = [] { mach_timebase_info_data_t value; mach_timebase_info(&value); return value; }();
-    const auto milliseconds = [&](uint64_t time) { return time * base.numer / base.denom / 1'000'000; };
     out << "  native execution time: " << milliseconds(counters.nativeTime) << " ms in guest code, "
         << registry().madePages * GuestSpace::page / (1024 * 1024) << " MiB of code table made (" << madeAhead
         << " of " << registry().madePages << " pages ahead of need, from a plan of " << planSize << ")\n  "
