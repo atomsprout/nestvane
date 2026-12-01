@@ -59,7 +59,7 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
   SurfaceFlinger、Launcher3、Settings 和 Files。
 - **安装并运行 APK**：从别的 App 用 Nestvane 打开 APK，或者在 Nestvane 里选 *Install APK…*。
 - **Termux**：命令行、`pkg` 和它装的包都能用，`pkg install python` 装上 Python 3.14 并能运行。Ctrl-C 能打断命令，shell 有作业控制。Termux 跑的东西全是解释执行，所以慢（见下）。
-- **应用商店**：F-Droid（自由开源应用的商店）一开始就在。在 Nestvane 的设置里打开 *Google services*，还会带上 microG（Google Play 服务的开源替代）和 Aurora Store（从 Google Play 装应用），两者都不是 Google 做的。这里的 Android 支持签名伪装，microG 自检能通过，也已经用它登录过 Google 账号。建议用不常用的账号：Google 可能限制这样使用的账号。
+- **应用商店**：F-Droid（自由开源应用的商店）在 Android 第一次启动后自动装上，是普通应用，可以卸载。在 Nestvane 的设置里打开 *Google services*，还会带上 microG（Google Play 服务的开源替代）和 Aurora Store（从 Google Play 装应用），两者都不是 Google 做的。这里的 Android 支持签名伪装，microG 自检能通过，也已经用它登录过 Google 账号。建议用不常用的账号：Google 可能限制这样使用的账号。
 - **联网**：Android 应用使用 iPhone 的 Wi-Fi 或蜂窝网络。
 - **共享文件**：Android 的共享存储是“文件”App 里的一个真实文件夹（*我的 iPhone → Nestvane → Android*）。
 - **桌面小组件**，手机的电量和时区，触摸输入。

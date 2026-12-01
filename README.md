@@ -64,7 +64,8 @@ for the app** gives that code the system it expects.
 - **Termux.** Its command line, `pkg` and the packages it installs work: `pkg install python` installs Python 3.14,
   which runs. Ctrl-C interrupts a command, and the shell has job control. Everything Termux runs is interpreted, so it is
   slow (see below).
-- **App stores.** F-Droid, the store of free and open-source apps, is there from the start. Turn on *Google services*
+- **App stores.** F-Droid, the store of free and open-source apps, is installed after Android's first start, as an
+  ordinary app you can remove. Turn on *Google services*
   in Nestvane's Settings and microG, an open-source stand-in for Google Play services, and Aurora Store, which installs
   apps from Google Play, come too; neither is made by Google. Android here supports signature spoofing, so microG passes
   its own checks, and a Google account has signed in through it. Use an account you do not rely on: Google may

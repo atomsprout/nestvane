@@ -48,7 +48,7 @@ export const content = {
       ['Android 17', 'The home screen, Settings and Files, built from the Android Open Source Project.'],
       ['APK files', 'Open an APK with Nestvane from another app, or choose Install APK in Nestvane.'],
       ['Termux', 'Termux’s command line works, with its package manager: pkg install python gives you Python 3.14. Everything it runs is interpreted, so it is slow.'],
-      ['App stores', 'F-Droid, the store of free and open-source apps, is there from the start. Turn on Google services in Nestvane’s settings and microG, an open-source stand-in for Google Play services, and Aurora Store, which installs apps from Google Play, come too; neither is made by Google. Use a Google account you do not rely on: Google may restrict one used this way.'],
+      ['App stores', 'F-Droid, the store of free and open-source apps, is installed after Android’s first start, as an ordinary app you can remove. Turn on Google services in Nestvane’s settings and microG, an open-source stand-in for Google Play services, and Aurora Store, which installs apps from Google Play, come too; neither is made by Google. Use a Google account you do not rely on: Google may restrict one used this way.'],
       ['Network', 'Android apps use your iPhone’s Wi-Fi or cellular connection, and connect again when the phone moves from one to the other.'],
       ['Shared files', 'Android’s shared storage is a folder in the Files app: On My iPhone → Nestvane → Android. Files you put there appear in Android within a few seconds.'],
       ['Home screen widgets', 'Add widgets from installed apps to the Android home screen.'],

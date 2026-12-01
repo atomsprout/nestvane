@@ -23,7 +23,7 @@ Android 应用是 APK 文件。下面任何一种都能装：
 - 在 iOS 的其他应用里（“文件”、Safari 的下载、隔空投送、聊天应用），分享这个 `.apk`，或者用“用其他应用打开”选 Nestvane。按内容认 APK，换了名字也能装。
 - 在 Android 里用 Android 自己的“文件”打开 APK。
 
-系统是 AOSP，没有 Google 的应用。F-Droid 一开始就在。要用依赖 Google Play 服务的应用，在 Nestvane 的设置里打开 *Google services*：会带上 microG（它们的开源替代）和 Aurora Store（从 Google Play 装应用）。打开前 Nestvane 会说明这会把什么发给 Google；建议用不常用的 Google 账号，或者在 Aurora 里匿名登录。关掉后，下次启动时两样连数据一起移除。
+系统是 AOSP，没有 Google 的应用。F-Droid 在 Android 第一次启动后自动装上，是普通应用，可以卸载。要用依赖 Google Play 服务的应用，在 Nestvane 的设置里打开 *Google services*：会带上 microG（它们的开源替代）和 Aurora Store（从 Google Play 装应用）。打开前 Nestvane 会说明这会把什么发给 Google；建议用不常用的 Google 账号，或者在 Aurora 里匿名登录。关掉后，下次启动时两样连数据一起移除。
 
 ## iOS 和 Android 之间传文件
 
