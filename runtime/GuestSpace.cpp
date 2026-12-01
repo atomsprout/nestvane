@@ -615,6 +615,32 @@ bool GuestSpace::guestAddress(uint64_t hostAddress, uint64_t& address, bool* inR
     return false;
 }
 
+int GuestSpace::locate(uint64_t hostAddress, uint64_t& address) const {
+    if (hostAddress - voidOffset < size + chunk) {
+        address = hostAddress - voidOffset;
+        return 6;
+    }
+    for (const auto& run : runs_) {
+        const uint64_t start = reinterpret_cast<uint64_t>(run.memory);
+        if (hostAddress - (start - guardBefore) >= guardBefore + run.length + guardAfter) continue;
+        address = hostAddress - (start - run.guest);
+        return hostAddress - start < run.length ? 1 : 2;
+    }
+    for (const auto& run : shared_) {
+        const uint64_t start = reinterpret_cast<uint64_t>(run->memory);
+        if (hostAddress - (start - guardBefore) >= guardBefore + run->length + guardAfter) continue;
+        address = hostAddress - (start - run->guest);
+        return hostAddress - start < run->length ? 3 : 4;
+    }
+    for (const auto& piece : retired_) {
+        const uint64_t start = reinterpret_cast<uint64_t>(piece.memory);
+        if (hostAddress - start >= piece.length) continue;
+        address = hostAddress - (start - piece.guest);
+        return 5;
+    }
+    return 0;
+}
+
 bool GuestSpace::copyIn(uint64_t address, const void* from, uint64_t length) {
     makePrivate(address, length);
     for (uint64_t done = 0; done < length;) {

@@ -284,6 +284,10 @@ struct Counters {
     std::array<FaultPc, 512> faultPcs{};
     // A few examples of faults at no guest memory: guest pc, the instruction, the host address.
     std::array<std::array<uint64_t, 3>, 8> strayExamples{};
+    // Faults at no guest memory, looked at again with the tag taken off: pc, fault address, where
+    // (GuestSpace::locate), its guest address, that guest address's host address now, the base
+    // register's value, x28, the table's offset for the base register's chunk, and how many.
+    std::array<std::array<uint64_t, 9>, 8> taggedStrays{};
 } counters;
 
 std::atomic<uint64_t> repairedPages{0};
@@ -975,6 +979,25 @@ Exit settle(Machine& machine, const Result& result) {
             if (space.guestAddress(result.faultAddress, address, &inRun))
                 kind = address < 0x10000 ? 0 : inRun ? 3 : !space.mapped(address) ? 2 : space.backed(address) ? 1 : 2;
             ++counters.faultKinds[kind];
+            if (kind == 4) {
+                uint64_t guest = 0;
+                const uint64_t plain = result.faultAddress & 0x00ff'ffff'ffff'ffffULL;
+                const int where = space.locate(plain, guest);
+                uint32_t word = 0;
+                if (space.backed(guestPc)) std::memcpy(&word, space.host(guestPc), 4);
+                const unsigned base = (word >> 5) & 31;
+                const uint64_t baseValue = base < 31 ? cpu.x[base] : cpu.sp;
+                const uint64_t baseGuest = baseValue & 0x00ff'ffff'ffff'ffffULL;
+                const uint64_t baseOffset = baseGuest < GuestSpace::size ? space.offsets()[baseGuest >> GuestSpace::chunkShift] : 0;
+                for (auto& example : counters.taggedStrays) {
+                    if (example[0] == guestPc) { ++example[8]; break; }
+                    if (example[0]) continue;
+                    example = {guestPc, result.faultAddress, uint64_t(where), guest,
+                               guest < GuestSpace::size ? reinterpret_cast<uint64_t>(space.host(guest)) : 0, baseValue, cpu.x[28],
+                               baseOffset, 1};
+                    break;
+                }
+            }
             if (kind == 4)
                 for (auto& example : counters.strayExamples) {
                     if (example[0] == guestPc) break;
@@ -1312,6 +1335,11 @@ std::string statistics() {
         for (unsigned i = 0; i < 12 && pcs[i].count; ++i)
             out << std::hex << " 0x" << pcs[i].pc << " (word 0x" << pcs[i].word << ", host 0x" << pcs[i].host << std::dec
                 << ", kind " << pcs[i].kind << "):" << pcs[i].count << ";";
+        out << "; tag taken off (pc, address, where, guest, host now, base, x28, base's offset, count):";
+        for (const auto& e : counters.taggedStrays)
+            if (e[0])
+                out << std::hex << " [0x" << e[0] << " 0x" << e[1] << " " << e[2] << " 0x" << e[3] << " 0x" << e[4] << " 0x" << e[5]
+                    << " 0x" << e[6] << " 0x" << e[7] << std::dec << " " << e[8] << "]";
         out << "; at no guest memory:";
         for (const auto& example : counters.strayExamples)
             if (example[0]) out << std::hex << " pc 0x" << example[0] << " word 0x" << example[1] << " host 0x" << example[2] << std::dec << ";";

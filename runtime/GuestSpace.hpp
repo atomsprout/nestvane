@@ -138,6 +138,9 @@ public:
     // retired, or given host memory since), as the host address it has now; the top byte (a tag) kept.
     // False when `value` is no such address. Main loop only: it reads the lists of runs.
     bool rebase(uint64_t value, uint64_t& rebased) const;
+    // For diagnostics: where a host address is. 0 nowhere known, 1 a run's memory, 2 a run's guards,
+    // 3 shared memory, 4 shared memory's guards, 5 retired, 6 the void. `guest` is its guest address.
+    int locate(uint64_t hostAddress, uint64_t& guest) const;
 
     uint64_t reservedBytes() const { return reserved_; }
     // Host pages behind the space's memory, in bytes: resident, written to, and moved to the compressor.
