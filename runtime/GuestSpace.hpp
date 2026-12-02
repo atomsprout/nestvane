@@ -196,6 +196,13 @@ private:
     std::vector<std::shared_ptr<SharedRun>> shared_;
     std::vector<Retired> retired_;
     std::vector<uint8_t> sharedBits_; // one bit per megabyte, empty until something is shared
+    // Megabytes that a process forked from this one (or this one) made its own after a fork shared
+    // them: one bit each. share() leaves writable ones of them out, so that processes forked later
+    // get their own copy at once, as before 1.30, instead of each faulting on its first write there.
+    std::shared_ptr<std::vector<uint8_t>> written_, parentWritten_;
+    bool reclaiming_ = false;
+    static void markWritten(std::vector<uint8_t>& bits, uint64_t index) { bits[index / 8] = uint8_t(bits[index / 8] | 1 << index % 8); }
+    static bool wasWritten(const std::vector<uint8_t>* bits, uint64_t index) { return bits && (*bits)[index / 8] >> (index % 8) & 1; }
     uint64_t sharedChunks_ = 0, madePrivate_ = 0;
     bool writableChunk(uint64_t index) const;
     void share(const std::vector<bool>& eligible, bool release);

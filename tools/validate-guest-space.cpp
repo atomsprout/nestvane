@@ -132,6 +132,11 @@ int main() {
         forked->makePrivate(at + 3 * chunk, chunk);
         check("two megabytes made own in turn are contiguous", forked->host(at + 3 * chunk) == forked->host(at + 2 * chunk) + chunk &&
                                                                     forked->host(at + 3 * chunk)[0] == 0x13);
+        // What a child wrote is not shared with the next child (it would only fault there too).
+        auto second = parent.fork(&shareable, true);
+        check("a megabyte a child wrote is not shared with the next", second && !second->shared(at + chunk) && second->shared(at) &&
+                                                                       second->host(at + chunk)[9] == 0x11);
+        second.reset();
         forked.reset();
         check("shared memory outlives the child", parent.host(at)[0] == 0x10 && parent.host(at + 2 * chunk)[0] == 0x12);
     }

@@ -137,6 +137,21 @@ bool GuestSpace::writableChunk(uint64_t index) const {
 }
 
 void GuestSpace::share(const std::vector<bool>& eligible, bool release) {
+    // Megabytes this space still shares from an earlier fork, writable, that a child wrote: this space
+    // takes them back as its own, so that the next child gets a copy of them as before 1.30.
+    if (written_ && !sharedBits_.empty()) {
+        for (uint64_t index = 0; index < chunks; ++index) {
+            const uint8_t both = uint8_t(sharedBits_[index / 8] & (*written_)[index / 8]);
+            if (!both) { index |= 7; continue; }
+            if (!(both >> (index % 8) & 1) || !writableChunk(index)) continue;
+            try {
+                reclaiming_ = true;
+                makePrivate(index << chunkShift, chunk);
+            } catch (const std::bad_alloc&) {
+            }
+            reclaiming_ = false;
+        }
+    }
     // A megabyte that may be written goes into shared memory of its own, between guard pages. Once
     // one side has its own copy of it, the shared memory still holds what it was before, and an access
     // whose base register is in a neighbouring megabyte reaches into the next one at the neighbour's
@@ -151,6 +166,8 @@ void GuestSpace::share(const std::vector<bool>& eligible, bool release) {
         const uint64_t end = (run.guest + run.length) >> chunkShift;
         for (uint64_t index = run.guest >> chunkShift; index < end;) {
             if (index >= eligible.size() || !eligible[index]) { ++index; continue; }
+            // Writable and written by an earlier child: each child would fault on it.
+            if (writableChunk(index) && wasWritten(written_.get(), index)) { ++index; continue; }
             uint64_t last = index + 1;
             if (!writableChunk(index))
                 while (last < end && last < eligible.size() && eligible[last] && !writableChunk(last)) ++last;
@@ -211,6 +228,10 @@ void GuestSpace::makePrivate(uint64_t address, uint64_t length) {
             throw std::bad_alloc();
         }
         applyProtection(guest, bytes, false, copied);
+        for (uint64_t at = index; at < last && !reclaiming_; ++at) {
+            if (written_) markWritten(*written_, at);
+            if (parentWritten_) markWritten(*parentWritten_, at);
+        }
         std::atomic_thread_fence(std::memory_order_release);
         for (uint64_t at = index; at < last; ++at) __atomic_store_n(&offsets_[at], copied, __ATOMIC_RELEASE);
         moved();
@@ -240,6 +261,8 @@ std::unique_ptr<GuestSpace> GuestSpace::fork(const std::vector<bool>* shareable,
     void* tables = copyOnWrite(tables_, tableBytes);
     if (!tables) return nullptr;
     std::unique_ptr<GuestSpace> child(new GuestSpace(tables));
+    if (!written_) written_ = std::make_shared<std::vector<uint8_t>>(chunks / 8);
+    child->parentWritten_ = written_;
     child->code_ = code_;
     child->interpreted_ = interpreted_;
     child->linker_ = linker_;
