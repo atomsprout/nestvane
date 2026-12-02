@@ -151,10 +151,10 @@ activity through the app's test channel.
 
 | App | Source | Result |
 | --- | --- | --- |
-| WeChat Read (微信读书) 10.2.2 | 应用宝 | Opens: 8.1 s on the iPhone 14 to its user agreement (not accepted, so signing in and reading were not tried); 5.3 s on the iPad Air to its bookshelf, with an account and an audiobook from an earlier install |
+| WeChat Read (微信读书) 10.2.2 | 应用宝 | Opens but is not usable: 8.1 s on the iPhone 14 to its user agreement, 5.3 s on the iPad Air to its bookshelf, which stays loading, and taps do nothing (seen by the user on the iPad Air). Much of its interface is React Native, run by its own Hermes engine; like all of an app's own native code (95 libraries, 56 MB here) that is interpreted, and the app had used 79 s of CPU. Not confirmed thread by thread |
 | Alook Browser 11.8 | 应用宝 | Opens (6.8 s on the iPhone 14, 3.3 s on the iPad Air) and draws its home page, then stops when it loads a page: it brings its own Chromium, whose V8 could not reserve its code range (`Failed to reserve virtual memory for CodeRange`, iPhone 14); on the iPad Air it stopped the same way, the message itself not kept |
 
-Of all one hundred and six apps tried, ninety open (Alook only until it loads a page).
+Of all one hundred and six apps tried, ninety open (Alook only until it loads a page; WeChat Read draws its screens but does not respond).
 
 ## What changed in 1.13
 
