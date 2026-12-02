@@ -3,6 +3,7 @@
 #include <new>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <mach/mach.h>
 #include <mutex>
@@ -43,7 +44,22 @@ GuestSpace::GuestSpace() : GuestSpace(copyOnWrite(emptyTables(), tableBytes)) {
     if (!tables_) throw std::bad_alloc();
 }
 
-GuestSpace::GuestSpace(void* tables) { attach(tables); }
+GuestSpace::GuestSpace(void* tables) { attach(tables); moved(); }
+
+void GuestSpace::moved() {
+    static std::atomic<uint64_t> next{0};
+    generation_.store(next.fetch_add(1, std::memory_order_relaxed) + 1, std::memory_order_release);
+}
+
+bool GuestSpace::rebase(uint64_t value, uint64_t& rebased) const {
+    constexpr uint64_t tag = 0xff00'0000'0000'0000ULL;
+    uint64_t guest = 0;
+    if (!guestAddress(value & ~tag, guest) || guest >= size) return false;
+    const uint64_t now = guest + offsets_[guest >> chunkShift];
+    if (now == (value & ~tag)) return false;
+    rebased = (value & tag) | now;
+    return true;
+}
 
 void GuestSpace::attach(void* tables) {
     tables_ = tables;
@@ -67,22 +83,24 @@ void GuestSpace::setShared(uint64_t index, bool on) {
     sharedChunks_ += on ? 1 : uint64_t(-1);
 }
 
-// The host protection of a range that has host memory: what each mapped page is mapped with, or only
-// reading when the memory is shared, and no access where nothing is mapped.
-void GuestSpace::applyProtection(uint64_t guest, uint64_t length, bool readOnly) {
+// The host protection of a range that has host memory: what each mapped page is mapped with, at most
+// reading when the memory is shared, and no access where nothing is mapped. A page the guest may not
+// read stays without access when shared, so that touching it is still the guest's fault.
+void GuestSpace::applyProtection(uint64_t guest, uint64_t length, bool readOnly, uint64_t offset) {
+    const auto hostProtection = [&](uint64_t at) { return mapped(at) ? (readOnly ? protection(at) & read : protection(at)) : 0; };
     for (uint64_t at = guest; at < guest + length;) {
-        const int wanted = mapped(at) ? (readOnly ? int(read) : protection(at)) : 0;
+        const int wanted = hostProtection(at);
         uint64_t end = at + page;
-        while (end < guest + length && (mapped(end) ? (readOnly ? int(read) : protection(end)) : 0) == wanted) end += page;
-        mprotect(host(at), end - at, wanted);
+        while (end < guest + length && hostProtection(end) == wanted) end += page;
+        mprotect(offset == voidOffset ? host(at) : reinterpret_cast<uint8_t*>(at + offset), end - at, wanted);
         at = end;
     }
 }
 
 // Takes [guest, guest + length) out of the run it is in. The host addresses stay reserved with no
-// access; the run is cut in two around them, and each part keeps its guard pages, which lie in the
-// first and last pages of what was taken out.
-void GuestSpace::retire(uint64_t guest, uint64_t length) {
+// access, or with `release` are given back; the run is cut in two around them, and each part keeps its
+// guard pages, which lie in the first and last pages of what was taken out.
+void GuestSpace::retire(uint64_t guest, uint64_t length, bool release) {
     Run* run = runAt(guest);
     uint8_t* memory = run->memory + (guest - run->guest);
     mmap(memory, length, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
@@ -90,7 +108,12 @@ void GuestSpace::retire(uint64_t guest, uint64_t length) {
     // What the neighbours keep as their guards is theirs to unmap; the rest is this piece's.
     uint8_t* from = first ? memory - guardBefore : memory + guardAfter;
     uint8_t* to = last ? memory + length + guardAfter : memory + length - guardBefore;
-    retired_.push_back({guest + uint64_t(from - memory), uint64_t(to - from), from});
+    if (release) {
+        munmap(from, uint64_t(to - from));
+        reserved_ -= std::min<uint64_t>(reserved_, uint64_t(to - from));
+    } else {
+        retired_.push_back({guest + uint64_t(from - memory), uint64_t(to - from), from});
+    }
     if (first && last) {
         *run = runs_.back();
         runs_.pop_back();
@@ -107,7 +130,21 @@ void GuestSpace::retire(uint64_t guest, uint64_t length) {
     }
 }
 
-void GuestSpace::share(const std::vector<bool>& eligible) {
+bool GuestSpace::writableChunk(uint64_t index) const {
+    for (uint64_t at = index << chunkShift; at < (index + 1) << chunkShift; at += page)
+        if (mapped(at) && (protection(at) & write)) return true;
+    return false;
+}
+
+void GuestSpace::share(const std::vector<bool>& eligible, bool release) {
+    // A megabyte that may be written goes into shared memory of its own, between guard pages. Once
+    // one side has its own copy of it, the shared memory still holds what it was before, and an access
+    // whose base register is in a neighbouring megabyte reaches into the next one at the neighbour's
+    // offset (rewritten code looks the offset up by the base register). With the two in one piece of
+    // shared memory that access read the old contents, without a fault: a forked system_server read a
+    // library's symbols as they had been (dlopen failed), the network stack its regex tables. Between
+    // guard pages it faults, and is made again at the right address. Megabytes that are not writable
+    // stay together: what they hold does not change.
     struct Range { uint64_t first, last; };
     std::vector<Range> ranges;
     for (const auto& run : runs_) {
@@ -115,7 +152,8 @@ void GuestSpace::share(const std::vector<bool>& eligible) {
         for (uint64_t index = run.guest >> chunkShift; index < end;) {
             if (index >= eligible.size() || !eligible[index]) { ++index; continue; }
             uint64_t last = index + 1;
-            while (last < end && last < eligible.size() && eligible[last]) ++last;
+            if (!writableChunk(index))
+                while (last < end && last < eligible.size() && eligible[last] && !writableChunk(last)) ++last;
             ranges.push_back({index, last});
             index = last;
         }
@@ -132,12 +170,13 @@ void GuestSpace::share(const std::vector<bool>& eligible) {
             continue;
         }
         shared_.push_back(std::shared_ptr<SharedRun>(new SharedRun{guest, length, memory}));
-        retire(guest, length);
+        retire(guest, length, release);
         for (uint64_t index = range.first; index < range.last; ++index) {
             offsets_[index] = reinterpret_cast<uint64_t>(memory) - guest;
             setShared(index, true);
         }
         applyProtection(guest, length, true);
+        moved();
     }
 }
 
@@ -152,20 +191,29 @@ void GuestSpace::makePrivate(uint64_t address, uint64_t length) {
         while (last < end && shared(last << chunkShift) && offsets_[last] == offset) ++last;
         const uint64_t guest = index << chunkShift, bytes = (last - index) << chunkShift;
         const uint8_t* source = reinterpret_cast<const uint8_t*>(guest + offset);
+        // Threads of this process may be running on workers meanwhile. The table points nowhere while
+        // the copy is made, so that an access faults and is made again afterwards; it points at the
+        // copy only once the copy holds what the shared memory does. Pointed at first, the new memory
+        // was read as zeros by another thread, and what that thread wrote there was then copied over.
         for (uint64_t at = index; at < last; ++at) {
             offsets_[at] = voidOffset;
             setShared(at, false);
         }
-        if (!backRange(index, last) || !copyOnWrite(source, bytes, host(guest))) {
+        uint64_t copied = voidOffset;
+        const bool backed = backRange(index, last, &copied);
+        if (!backed || !copyOnWrite(source, bytes, reinterpret_cast<uint8_t*>(guest + copied))) {
             // No host addresses for a copy. The shared memory is pointed at again, and the caller told.
             for (uint64_t at = index; at < last; ++at) {
-                if (offsets_[at] != voidOffset) freeChunk(at);
+                if (backed) freeChunk(at);
                 offsets_[at] = offset;
                 setShared(at, true);
             }
             throw std::bad_alloc();
         }
-        applyProtection(guest, bytes, false);
+        applyProtection(guest, bytes, false, copied);
+        std::atomic_thread_fence(std::memory_order_release);
+        for (uint64_t at = index; at < last; ++at) __atomic_store_n(&offsets_[at], copied, __ATOMIC_RELEASE);
+        moved();
         madePrivate_ += last - index;
         index = last;
     }
@@ -180,14 +228,15 @@ void GuestSpace::detach(uint64_t address, uint64_t length, bool drop) {
         if (drop && address <= guest && guest + chunk <= address + length) {
             offsets_[index] = voidOffset;
             setShared(index, false);
+            moved();
         } else {
             makePrivate(guest, chunk);
         }
     }
 }
 
-std::unique_ptr<GuestSpace> GuestSpace::fork(const std::vector<bool>* shareable) {
-    if (shareable) share(*shareable);
+std::unique_ptr<GuestSpace> GuestSpace::fork(const std::vector<bool>* shareable, bool alone) {
+    if (shareable) share(*shareable, alone);
     void* tables = copyOnWrite(tables_, tableBytes);
     if (!tables) return nullptr;
     std::unique_ptr<GuestSpace> child(new GuestSpace(tables));
@@ -235,7 +284,7 @@ bool GuestSpace::chunkEmpty(uint64_t index) const {
 // Gives host memory to chunks [first, last), none of which has any. It continues the run on either
 // side when the host addresses next to it are free, so that neighbours in the guest stay neighbours
 // in the host.
-bool GuestSpace::backRange(uint64_t first, uint64_t last) {
+bool GuestSpace::backRange(uint64_t first, uint64_t last, uint64_t* unpublished) {
     const uint64_t guest = first << chunkShift, length = (last - first) << chunkShift;
     Run* before = first ? runAt(guest - 1) : nullptr;
     Run* after = last < chunks ? runAt(guest + length) : nullptr;
@@ -268,13 +317,20 @@ bool GuestSpace::backRange(uint64_t first, uint64_t last) {
         runs_.push_back({guest, length, got + guardBefore});
         run = &runs_.back();
     }
-    for (uint64_t index = first; index < last; ++index) offsets_[index] = reinterpret_cast<uint64_t>(run->memory) - run->guest;
+    const uint64_t offset = reinterpret_cast<uint64_t>(run->memory) - run->guest;
+    // For a copy the caller maps over it and protects it after.
+    if (unpublished) {
+        *unpublished = offset;
+        return true;
+    }
+    for (uint64_t index = first; index < last; ++index) offsets_[index] = offset;
+    moved();
     // Mapped pages in these chunks were untouched anonymous memory. Now they are host memory.
     for (uint64_t at = guest; at < guest + length;) {
         const int wanted = mapped(at) ? protection(at) : 0;
         uint64_t end = at + page;
         while (end < guest + length && (mapped(end) ? protection(end) : 0) == wanted) end += page;
-        if (wanted) mprotect(host(at), end - at, wanted);
+        if (wanted) mprotect(reinterpret_cast<uint8_t*>(at + offset), end - at, wanted);
         at = end;
     }
     return true;
@@ -322,6 +378,7 @@ void GuestSpace::freeChunk(uint64_t index) {
         runs_.push_back(right);
     }
     offsets_[index] = voidOffset;
+    moved();
 }
 
 GuestSpace::Usage GuestSpace::usage(uint64_t guest, uint64_t length) const {
@@ -556,6 +613,36 @@ bool GuestSpace::guestAddress(uint64_t hostAddress, uint64_t& address, bool* inR
         return true;
     }
     return false;
+}
+
+int GuestSpace::locate(uint64_t hostAddress, uint64_t& address, uint64_t* runGuest, uint64_t* runLength) const {
+    if (hostAddress - voidOffset < size + chunk) {
+        address = hostAddress - voidOffset;
+        return 6;
+    }
+    for (const auto& run : runs_) {
+        const uint64_t start = reinterpret_cast<uint64_t>(run.memory);
+        if (hostAddress - (start - guardBefore) >= guardBefore + run.length + guardAfter) continue;
+        address = hostAddress - (start - run.guest);
+        if (runGuest) *runGuest = run.guest;
+        if (runLength) *runLength = run.length;
+        return hostAddress - start < run.length ? 1 : 2;
+    }
+    for (const auto& run : shared_) {
+        const uint64_t start = reinterpret_cast<uint64_t>(run->memory);
+        if (hostAddress - (start - guardBefore) >= guardBefore + run->length + guardAfter) continue;
+        address = hostAddress - (start - run->guest);
+        if (runGuest) *runGuest = run->guest;
+        if (runLength) *runLength = run->length;
+        return hostAddress - start < run->length ? 3 : 4;
+    }
+    for (const auto& piece : retired_) {
+        const uint64_t start = reinterpret_cast<uint64_t>(piece.memory);
+        if (hostAddress - start >= piece.length) continue;
+        address = hostAddress - (start - piece.guest);
+        return 5;
+    }
+    return 0;
 }
 
 bool GuestSpace::copyIn(uint64_t address, const void* from, uint64_t length) {

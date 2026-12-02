@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <mach/mach.h>
 #include <sys/mman.h>
 #include <vector>
 
@@ -80,6 +81,60 @@ int main() {
     const uint64_t reserved = space.reservedBytes();
     space.unmap(large, 16 * chunk);
     check("unmap returns host memory", space.reservedBytes() < reserved && !space.mapped(large) && !space.backed(large + chunk));
+    {
+        // Writable memory shared at a fork whose process has one thread (since 1.30): parent and child
+        // point at one piece of host memory, read-only to the host, until either writes; the parent's
+        // old host addresses are given back; a page the guest may not touch stays without access.
+        GuestSpace parent;
+        const uint64_t at = 0x2000000000;
+        parent.mapAnonymous(at, 4 * chunk, 3);
+        for (uint64_t index = 0; index < 4; ++index) std::memset(parent.host(at + index * chunk), int(0x10 + index), chunk);
+        parent.protect(at + 2 * chunk + 5 * page, page, 0);
+        const uint64_t before = parent.reservedBytes();
+        std::vector<bool> shareable(GuestSpace::chunks, false);
+        for (uint64_t index = 0; index < 4; ++index) shareable[(at >> GuestSpace::chunkShift) + index] = true;
+        auto forked = parent.fork(&shareable, true);
+        check("writable memory shared at fork", forked && parent.shared(at) && forked->shared(at + 3 * chunk) &&
+                                                     parent.host(at + chunk) == forked->host(at + chunk) && forked->host(at + chunk)[9] == 0x11);
+        check("parent gives its old addresses back", parent.reservedBytes() < before);
+        check("each writable megabyte is shared on its own", parent.host(at + chunk) != parent.host(at) + chunk);
+        const auto hostProtection = [](const uint8_t* address) {
+            vm_address_t region = reinterpret_cast<vm_address_t>(address);
+            vm_size_t size = 0;
+            vm_region_basic_info_data_64_t info{};
+            mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t object = MACH_PORT_NULL;
+            if (vm_region_64(mach_task_self(), &region, &size, VM_REGION_BASIC_INFO_64, reinterpret_cast<vm_region_info_t>(&info), &count,
+                             &object) != KERN_SUCCESS || region > reinterpret_cast<vm_address_t>(address))
+                return -1;
+            return int(info.protection);
+        };
+        check("shared memory is read-only to the host", hostProtection(forked->host(at)) == PROT_READ &&
+                                                             hostProtection(forked->host(at + 2 * chunk + 5 * page)) == PROT_NONE);
+        const uint8_t one = 0xee;
+        const uint64_t tagged = 0xb400000000000000ULL | reinterpret_cast<uint64_t>(forked->host(at + chunk + 9));
+        const uint64_t generation = forked->generation();
+        forked->copyIn(at + chunk + 9, &one, 1);
+        uint64_t rebased = 0;
+        check("a host address in the old place follows the memory", forked->generation() != generation &&
+                                                                       forked->rebase(tagged, rebased) &&
+                                                                       rebased == (0xb400000000000000ULL | reinterpret_cast<uint64_t>(forked->host(at + chunk + 9))) &&
+                                                                       !forked->rebase(rebased, rebased));
+        check("a write gives the writer its own megabyte", !forked->shared(at + chunk) && parent.shared(at + chunk) &&
+                                                               forked->host(at + chunk)[9] == 0xee && parent.host(at + chunk)[9] == 0x11 &&
+                                                               forked->host(at + chunk)[10] == 0x11 && hostProtection(forked->host(at + chunk)) == 3);
+        parent.copyIn(at + 3 * chunk, &one, 1);
+        check("and the other side keeps the shared one", forked->shared(at + 3 * chunk) && forked->host(at + 3 * chunk)[0] == 0x13 &&
+                                                             parent.host(at + 3 * chunk)[0] == 0xee);
+        // Joined across a boundary (NativeCode.cpp): the lower megabyte, then the higher, made the
+        // child's own, end up next to each other in host memory.
+        forked->makePrivate(at + 2 * chunk, chunk);
+        forked->makePrivate(at + 3 * chunk, chunk);
+        check("two megabytes made own in turn are contiguous", forked->host(at + 3 * chunk) == forked->host(at + 2 * chunk) + chunk &&
+                                                                    forked->host(at + 3 * chunk)[0] == 0x13);
+        forked.reset();
+        check("shared memory outlives the child", parent.host(at)[0] == 0x10 && parent.host(at + 2 * chunk)[0] == 0x12);
+    }
     std::printf("runs=%zu reserved_mib=%llu failures=%d\n", space.runCount(), static_cast<unsigned long long>(space.reservedBytes() >> 20), failures);
     return failures != 0;
 }

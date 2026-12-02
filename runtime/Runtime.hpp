@@ -309,6 +309,9 @@ struct CPU {
     uint64_t retired = 0;
     uint64_t faultAddress = 0;
     uint64_t threadPointer = 0;
+    // The generation of the address space (GuestSpace::generation) when native code was last entered
+    // with these registers: x28 may hold a host address computed then (NativeCode.cpp, loadContext).
+    uint64_t spaceGeneration = 0;
     uint64_t exclusiveAddress = 0;
     unsigned exclusiveSize = 0;
     uint32_t fpsr = 0;

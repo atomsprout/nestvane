@@ -7260,6 +7260,29 @@ bool ProbeLinux::switchThread(Machine& machine, std::chrono::steady_clock::time_
     return pickNext();
 }
 
+// A stack set up in memory that the process may still share with another (GuestSpace::fork) is
+// made the process's own first, the whole mapping it is in: a stack's megabytes must stay together in
+// host memory, as the stack pointer is a host address within a run. False if there was no room.
+static bool ownStack(Machine& machine, uint64_t address, uint64_t length = 0) {
+    if (!machine.space) return true;
+    address &= 0x00ff'ffff'ffff'ffffULL;
+    try {
+        if (length) {
+            machine.space->makePrivate(address, length);
+            return true;
+        }
+        for (const auto& segment : machine.segments) {
+            const uint64_t size = segment.mappedSize();
+            if (address - segment.address >= size) continue;
+            machine.space->makePrivate(segment.address, size);
+            break;
+        }
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    return true;
+}
+
 bool ProbeLinux::cloneThread(Machine& machine) {
     auto& cpu = machine.cpu;
     auto& x = cpu.x;
@@ -7269,6 +7292,7 @@ bool ProbeLinux::cloneThread(Machine& machine) {
     if (x[0] != pthreadFlags) return forkProcess(machine);
     if (!x[1] || x[1] % 16) { x[0] = invalid; return true; }
     if (threads.size() >= maxGuestTasks) { x[0] = uint64_t(-11); return true; }
+    if (!ownStack(machine, x[1] - 1)) { x[0] = uint64_t(-12); return true; }
     const auto tid = static_cast<uint32_t>(nextTid);
     if (!writeGuest(machine, x[2], tid)) { x[0] = uint64_t(-14); return true; }
     Thread child;
@@ -7430,16 +7454,42 @@ bool ProbeLinux::forkProcess(Machine& machine) {
     // changing a mapping's protection gives the process its own memory first (makePrivate), before
     // anything can run on it. NESTVANE_TEST_SHARE_FILES_ONLY=1 leaves anonymous memory out as 1.20 did.
     // NESTVANE_TEST_NO_SHARE=1 leaves all of it as before, for comparison.
+    //
+    // Since 1.30 so is memory that may be written, when the forking thread is its process's only one:
+    // zygote's forks, and init's. A megabyte is moved while it is shared, and a write by another
+    // thread meanwhile would be lost. A write afterwards faults and gives the writer its own copy
+    // (NativeCode.cpp), so what a forked app never writes, most of what it has from zygote, stays one
+    // piece of host memory for all of them. Stacks are left out: the stack pointer is a host address
+    // within a run, and a stack's megabytes must stay together. NESTVANE_TEST_SHARE_READ_ONLY=1 goes
+    // back to sharing only what is not writable, as 1.23 to 1.29 did.
     std::vector<bool> shareable;
+    bool alone = false;
     if (static const bool off = std::getenv("NESTVANE_TEST_NO_SHARE"); machine.space && !off) {
+        static const bool readOnlyOnly = std::getenv("NESTVANE_TEST_SHARE_READ_ONLY");
+        alone = !readOnlyOnly && std::count_if(threads.begin(), threads.end(), [&](const auto& entry) {
+                    return entry.second.process == current->process;
+                }) == 1;
+        // The forking thread's stack, the stack the child is given if any (posix_spawn's clone), and the
+        // thread's signal stack, as guest addresses.
+        const uint64_t stack = machine.cpu.sp & 0x00ff'ffff'ffff'ffffULL;
+        const uint64_t childStack = machine.cpu.x[1] ? (machine.cpu.x[1] - 1) & 0x00ff'ffff'ffff'ffffULL : stack;
+        const auto& alternate = current->alternateStack;
+        const bool hasAlternate = alternate[0] && alternate[2] && !(alternate[1] & 2);
         std::vector<bool> refused(GuestSpace::chunks);
         shareable.assign(GuestSpace::chunks, false);
         for (const auto& segment : machine.segments) {
             const uint64_t size = segment.mappedSize();
             if (!size || segment.address >= GuestSpace::size) continue;
             static const bool filesOnly = std::getenv("NESTVANE_TEST_SHARE_FILES_ONLY");
-            const bool fits = !(segment.flags & 2) && !(filesOnly && segment.anonymous) && !segment.shared && !segment.initialStack &&
-                              !segment.omitOnFork && !segment.wipeOnFork;
+            const bool aStack = stack - segment.address < size || childStack - segment.address < size ||
+                                (hasAlternate && segment.address < alternate[0] + alternate[2] && alternate[0] < segment.address + size);
+            // Writable mappings of files stay out unless NESTVANE_TEST_SHARE_WRITABLE_FILES=1: moved into shared
+            // memory, their file pages were no longer mapped where the system counts them as the app's,
+            // and iOS let them go: the next start read 50,000 more pages from storage now and then.
+            static const bool writableFiles = std::getenv("NESTVANE_TEST_SHARE_WRITABLE_FILES");
+            const bool writableFits = alone && !aStack && (segment.anonymous || writableFiles);
+            const bool fits = (!(segment.flags & 2) || writableFits) && !(filesOnly && segment.anonymous) && !segment.shared &&
+                              !segment.sharedAnonymous && !segment.initialStack && !segment.omitOnFork && !segment.wipeOnFork;
             for (uint64_t chunk = segment.address >> GuestSpace::chunkShift;
                  chunk <= (segment.address + size - 1) >> GuestSpace::chunkShift && chunk < GuestSpace::chunks; ++chunk) {
                 if (fits) shareable[chunk] = true;
@@ -7498,7 +7548,17 @@ bool ProbeLinux::forkProcess(Machine& machine) {
         for (uint64_t chunk = 0; chunk < GuestSpace::chunks; ++chunk)
             if (refused[chunk]) shareable[chunk] = false;
     }
-    for (int attempt = 0; machine.space && !(childSpace = machine.space->fork(shareable.empty() ? nullptr : &shareable)); ++attempt)
+    // x28 may hold a host address in the parent's memory (NativeCode.cpp, load): the child's copy
+    // pointed into the parent's memory, and the parent's into what the fork moves. Both are made to
+    // point where each has that guest address after the fork.
+    uint64_t x28Guest = 0;
+    bool x28InMemory = false;
+    if (machine.space) {
+        bool inRun = false;
+        x28InMemory = machine.space->guestAddress(machine.cpu.x[28] & 0x00ff'ffff'ffff'ffffULL, x28Guest, &inRun) && inRun &&
+                      x28Guest < GuestSpace::size;
+    }
+    for (int attempt = 0; machine.space && !(childSpace = machine.space->fork(shareable.empty() ? nullptr : &shareable, alone)); ++attempt)
         if (attempt == 4 || !endCachedAppForRoom()) return retry("guest address space", 0);
     child.process->space = childSpace;
     if (childSpace) {
@@ -7557,12 +7617,20 @@ bool ProbeLinux::forkProcess(Machine& machine) {
     child.name = current->name;
     child.alternateStack = current->alternateStack;
     child.clearTid = x[0] & childClearTid ? x[4] : 0;
+    if (x28InMemory && childSpace) {
+        const uint64_t tag = cpu.x[28] & 0xff00'0000'0000'0000ULL;
+        cpu.x[28] = tag | (x28Guest + machine.space->offsets()[x28Guest >> GuestSpace::chunkShift]);
+    }
     child.saved = cpu;
     child.saved.output.clear();
     child.saved.pc += 4;
     child.saved.x[0] = 0;
     child.saved.exclusiveSize = 0;
     if (x[1]) child.saved.sp = x[1];
+    if (x28InMemory && childSpace) {
+        const uint64_t tag = cpu.x[28] & 0xff00'0000'0000'0000ULL;
+        child.saved.x[28] = tag | (x28Guest + childSpace->offsets()[x28Guest >> GuestSpace::chunkShift]);
+    }
     // The child TID is written only to its private memory view.
     auto parent = std::move(machine.segments);
     auto parentSpace = std::move(machine.space);
@@ -14891,6 +14959,7 @@ bool ProbeLinux::syscall(Machine& machine) {
                 else if (next[2] < 2048) { x[0] = noMemory; break; }
                 else next[1] = 0;
             }
+            if (x[0] && next[2] && !ownStack(machine, next[0], next[2])) { x[0] = noMemory; break; }
             auto previous = current->alternateStack;
             if (active) previous[1] = ssOnStack;
             if (x[1] && !machine.write(x[1], bytes(previous))) { x[0] = uint64_t(-14); break; }

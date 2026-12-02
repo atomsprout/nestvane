@@ -267,7 +267,7 @@ struct Counters {
     uint64_t runs = 0, syscalls = 0, faults = 0, preemptions = 0, traps = 0, lost = 0, ticks = 0;
     uint64_t faultsBySignal[32] = {};
     uint64_t nativeTime = 0, activationTime = 0, tableBytes = 0;  // mach time units
-    uint64_t unmapped = 0, backed = 0;
+    uint64_t unmapped = 0, backed = 0, privatized = 0, privatizeTime = 0, rebased = 0, joined = 0;
     uint64_t sliceSignals = 0, sliceOutside = 0;
     uint64_t offloads = 0;
     uint64_t interpreterOffloads = 0, workerInterpreted = 0;
@@ -284,6 +284,10 @@ struct Counters {
     std::array<FaultPc, 512> faultPcs{};
     // A few examples of faults at no guest memory: guest pc, the instruction, the host address.
     std::array<std::array<uint64_t, 3>, 8> strayExamples{};
+    // Faults at no guest memory, looked at again with the tag taken off: pc, fault address, where
+    // (GuestSpace::locate), its guest address, that guest address's host address now, the base
+    // register's value, x28, the table's offset for the base register's chunk, and how many.
+    std::array<std::array<uint64_t, 9>, 8> taggedStrays{};
 } counters;
 
 std::atomic<uint64_t> repairedPages{0};
@@ -804,6 +808,19 @@ bool load(Machine& machine, NativeContext& context) {
     auto& all = registry();
     auto& cpu = machine.cpu;
     if (cpu.pc < all.low || cpu.pc >= all.high || cpu.pc % 4 || !makePage(cpu.pc)) return false;
+    // Rewritten code keeps the host address it computed in x28 for the next access through the same
+    // register, and x28 is kept across leaving native code. If memory moved meanwhile (shared at a
+    // fork, made private on a write, given host memory), x28 still pointed at the old place: a loop
+    // then faulted on every pass where that place was gone (a start took 16 s), or read what the
+    // memory had held before where it was still there. So x28 follows the memory it pointed at.
+    if (const uint64_t now = machine.space->generation(); cpu.spaceGeneration != now) {
+        uint64_t rebased = 0;
+        if (machine.space->rebase(cpu.x[28], rebased)) {
+            cpu.x[28] = rebased;
+            ++counters.rebased;
+        }
+        cpu.spaceGeneration = now;
+    }
     return loadContext(cpu, *machine.space, machine.dataAddress(cpu.sp), context);
 }
 
@@ -811,6 +828,8 @@ bool load(Machine& machine, NativeContext& context) {
 bool loadOnWorker(const CPU& cpu, const GuestSpace& space, NativeContext& context) {
     auto& all = registry();
     if (cpu.pc < all.low || cpu.pc >= all.high || cpu.pc % 4) return false;
+    // Memory moved since the thread last entered: the main loop looks at x28 first (load).
+    if (cpu.spaceGeneration != space.generation()) return false;
     if (!all.made[(cpu.pc - all.low) * 2 / GuestSpace::page].load(std::memory_order_acquire)) return false;
     return loadContext(cpu, space, cpu.sp & 0x00ff'ffff'ffff'ffffULL, context);
 }
@@ -930,6 +949,56 @@ Exit settle(Machine& machine, const Result& result) {
             address >= 0x10000 && address < GuestSpace::size && space.mapped(address) && space.backed(address) &&
             repairFilePage(result.faultAddress, result.faultAccess))
             return Exit::retry;
+        // An access whose base register is in one megabyte and whose address is in the next, where the
+        // two are in different pieces of host memory: it lands in the guard pages between them. Each
+        // writable megabyte is shared on its own (GuestSpace::share), so an object across a megabyte's
+        // end was reached this way at every access, each one left to the interpreter: a start took
+        // 16 s, and a loop over such an object a million faults. The two megabytes become the process's
+        // own, the higher one placed after the lower in host memory, and the access is made again; the
+        // next access across that boundary runs natively.
+        {
+            uint64_t target = 0, runGuest = 0, runLength = 0;
+            const int where = (result.signal == SIGSEGV || result.signal == SIGBUS)
+                                  ? space.locate(result.faultAddress & 0x00ff'ffff'ffff'ffffULL, target, &runGuest, &runLength)
+                                  : 0;
+            if ((where == 2 || where == 4) && target < GuestSpace::size && space.mapped(target)) {
+                const uint64_t targetChunk = target & ~(GuestSpace::chunk - 1);
+                const uint64_t baseChunk = target >= runGuest + runLength ? runGuest + runLength - GuestSpace::chunk : runGuest;
+                const uint64_t low = std::min(baseChunk, targetChunk), high = std::max(baseChunk, targetChunk);
+                if (high - low == GuestSpace::chunk && (space.shared(low) || space.shared(high))) {
+                    try {
+                        if (space.shared(low)) space.makePrivate(low, GuestSpace::chunk);
+                        if (space.shared(high)) space.makePrivate(high, GuestSpace::chunk);
+                        ++counters.joined;
+                        return Exit::retry;
+                    } catch (const std::bad_alloc&) {
+                        // No host addresses: the interpreter does the access, as before.
+                    }
+                }
+            }
+        }
+        // A write to a megabyte this process still has as one piece of memory with the process it was
+        // forked from or forked (GuestSpace::fork), which the host keeps read-only: the process gets its
+        // own copy of the megabyte and the access is made again. A write is the only access that faults
+        // there on a page the guest may write. Left to the interpreter it would end the same way, but
+        // a fault in an app also starts a stretch of interpreting, and a process does this a few
+        // hundred times as it starts. It must be done here for an exclusive store, which the interpreter
+        // only reports as failed, without writing: the guest's loop would go round for ever. The fault
+        // address keeps the tag of a tagged pointer in its top byte, which no host address has.
+        if ((result.signal == SIGSEGV || result.signal == SIGBUS) &&
+            space.guestAddress(result.faultAddress & 0x00ff'ffff'ffff'ffffULL, address) &&
+            address < GuestSpace::size && space.shared(address) && space.mapped(address) &&
+            (space.protection(address) & GuestSpace::write)) {
+            try {
+                const uint64_t began = mach_absolute_time();
+                space.makePrivate(address & ~(GuestSpace::chunk - 1), GuestSpace::chunk);
+                counters.privatizeTime += mach_absolute_time() - began;
+                ++counters.privatized;
+                return Exit::retry;
+            } catch (const std::bad_alloc&) {
+                // No host addresses for a copy: the interpreter's write tries again and reports it.
+            }
+        }
         ++counters.faults;
         ++counters.faultsBySignal[result.signal & 31];
         {
@@ -938,6 +1007,25 @@ Exit settle(Machine& machine, const Result& result) {
             if (space.guestAddress(result.faultAddress, address, &inRun))
                 kind = address < 0x10000 ? 0 : inRun ? 3 : !space.mapped(address) ? 2 : space.backed(address) ? 1 : 2;
             ++counters.faultKinds[kind];
+            if (kind == 4) {
+                uint64_t guest = 0;
+                const uint64_t plain = result.faultAddress & 0x00ff'ffff'ffff'ffffULL;
+                const int where = space.locate(plain, guest);
+                uint32_t word = 0;
+                if (space.backed(guestPc)) std::memcpy(&word, space.host(guestPc), 4);
+                const unsigned base = (word >> 5) & 31;
+                const uint64_t baseValue = base < 31 ? cpu.x[base] : cpu.sp;
+                const uint64_t baseGuest = baseValue & 0x00ff'ffff'ffff'ffffULL;
+                const uint64_t baseOffset = baseGuest < GuestSpace::size ? space.offsets()[baseGuest >> GuestSpace::chunkShift] : 0;
+                for (auto& example : counters.taggedStrays) {
+                    if (example[0] == guestPc) { ++example[8]; break; }
+                    if (example[0]) continue;
+                    example = {guestPc, result.faultAddress, uint64_t(where), guest,
+                               guest < GuestSpace::size ? reinterpret_cast<uint64_t>(space.host(guest)) : 0, baseValue, cpu.x[28],
+                               baseOffset, 1};
+                    break;
+                }
+            }
             if (kind == 4)
                 for (auto& example : counters.strayExamples) {
                     if (example[0] == guestPc) break;
@@ -1251,10 +1339,14 @@ uint64_t lastFaultAddress() { return lastFault; }
 
 std::string statistics() {
     std::ostringstream out;
+    static const mach_timebase_info_data_t base = [] { mach_timebase_info_data_t value; mach_timebase_info(&value); return value; }();
+    const auto milliseconds = [&](uint64_t time) { return time * base.numer / base.denom / 1'000'000; };
     size_t active = 0;
     for (const auto& loaded : registry().modules) active += loaded.active;
     out << "  native execution: modules " << active << "/" << registry().modules.size() << ", runs " << counters.runs
         << ", syscalls " << counters.syscalls << ", memory given on first touch " << counters.backed
+        << ", shared megabytes made own on a write " << counters.privatized << " in " << milliseconds(counters.privatizeTime) << " ms"
+        << ", x28 moved along " << counters.rebased << ", megabytes joined across a boundary " << counters.joined
         << ", interpreted after a fault " << counters.faults
         << " (SIGSEGV " << counters.faultsBySignal[SIGSEGV] << ", SIGBUS " << counters.faultsBySignal[SIGBUS]
         << ", SIGILL " << counters.faultsBySignal[SIGILL] << ", SIGTRAP " << counters.faultsBySignal[SIGTRAP]
@@ -1271,6 +1363,11 @@ std::string statistics() {
         for (unsigned i = 0; i < 12 && pcs[i].count; ++i)
             out << std::hex << " 0x" << pcs[i].pc << " (word 0x" << pcs[i].word << ", host 0x" << pcs[i].host << std::dec
                 << ", kind " << pcs[i].kind << "):" << pcs[i].count << ";";
+        out << "; tag taken off (pc, address, where, guest, host now, base, x28, base's offset, count):";
+        for (const auto& e : counters.taggedStrays)
+            if (e[0])
+                out << std::hex << " [0x" << e[0] << " 0x" << e[1] << " " << e[2] << " 0x" << e[3] << " 0x" << e[4] << " 0x" << e[5]
+                    << " 0x" << e[6] << " 0x" << e[7] << std::dec << " " << e[8] << "]";
         out << "; at no guest memory:";
         for (const auto& example : counters.strayExamples)
             if (example[0]) out << std::hex << " pc 0x" << example[0] << " word 0x" << example[1] << " host 0x" << example[2] << std::dec << ";";
@@ -1284,8 +1381,6 @@ std::string statistics() {
             << "; went back into the interpreted code after a fault " << counters.workerReentered.load(std::memory_order_relaxed)
             << ", by returning " << counters.workerReturned.load(std::memory_order_relaxed) << '\n';
     }
-    static const mach_timebase_info_data_t base = [] { mach_timebase_info_data_t value; mach_timebase_info(&value); return value; }();
-    const auto milliseconds = [&](uint64_t time) { return time * base.numer / base.denom / 1'000'000; };
     out << "  native execution time: " << milliseconds(counters.nativeTime) << " ms in guest code, "
         << registry().madePages * GuestSpace::page / (1024 * 1024) << " MiB of code table made (" << madeAhead
         << " of " << registry().madePages << " pages ahead of need, from a plan of " << planSize << ")\n  "
