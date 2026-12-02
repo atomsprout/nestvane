@@ -22,6 +22,7 @@
 #include "Validation.hpp"
 
 static void StartReadAhead();
+static NSString* ShippedBootLists();
 // Where the lists of what a start reads are kept, in Caches (ios/CodePrefetch.hpp, NativeCode.hpp).
 // The name changed with 1.24: lists made before it hold everything that was in memory when they were
 // made, and since 1.24 a list keeps to what the list before it had, so those would never shrink.
@@ -2614,8 +2615,10 @@ static bool ApkContent(NSData* data) {
                 // The pages of the table of translated code that the last start made, made again on a
                 // thread of their own ahead of need. NESTVANE_NO_TABLE_PLAN=1 leaves it out, for comparing.
                 if (!getenv("NESTVANE_NO_TABLE_PLAN")) {
-                    const size_t planned = nestvane::native::startTablePlan(
+                    size_t planned = getenv("NESTVANE_TEST_NO_CACHED_LISTS") ? 0 : nestvane::native::startTablePlan(
                         [prefetchList stringByAppendingString:@"-table"].fileSystemRepresentation);
+                    if (!planned)
+                        planned = nestvane::native::startTablePlan([ShippedBootLists() stringByAppendingString:@"-table"].fileSystemRepresentation);
                     NSLog(@"making %zu pages of the code table ahead", planned);
                 }
                 progress("Initializing local Android renderer");
@@ -2858,6 +2861,14 @@ static nestvane::ProbeLinux::HostVolume deviceVolume() {
 // NESTVANE_NO_PREFETCH=1 leaves all of it out and NESTVANE_NO_DATA_PREFETCH=1 Android's data, for
 // comparing. NESTVANE_TEST_DROP_CACHE=1 first asks iOS to let go of what it holds of all these files,
 // to measure a start that finds nothing in memory without restarting the device.
+// The boot lists that come with the app (tools/embed-ios-graphics.sh puts them in BootLists/): made by a start
+// of the same build on a test device, for the first start after installing or updating.
+static NSString* ShippedBootLists() {
+    NSString* shipped = [[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"BootLists"]
+        stringByAppendingPathComponent:BootListsName];
+    return getenv("NESTVANE_NO_SHIPPED_LISTS") ? @"/nonexistent" : shipped;
+}
+
 static void StartReadAhead() {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -2880,9 +2891,16 @@ static void StartReadAhead() {
                                         @"libGLESv2.framework/libGLESv2"])
                 nestvane::prefetch::startWhole([frameworks stringByAppendingPathComponent:library].fileSystemRepresentation);
             if (!getenv("NESTVANE_NO_DATA_PREFETCH")) nestvane::prefetch::startWhole(database);
-            const size_t pages = nestvane::prefetch::start(list.fileSystemRepresentation);
-            const size_t filePages = nestvane::prefetch::startFiles([list stringByAppendingString:@"-files"].fileSystemRepresentation,
-                                                                    NSBundle.mainBundle.resourcePath.fileSystemRepresentation);
+            // Without lists of this build's code (the first start after installing, or after an update
+            // that changed the translated code), the lists that came with the app (ShippedBootLists).
+            const std::string resources = NSBundle.mainBundle.resourcePath.fileSystemRepresentation;
+            // NESTVANE_TEST_NO_CACHED_LISTS=1 starts as the first start after installing does, for comparing.
+            NSString* cached = getenv("NESTVANE_TEST_NO_CACHED_LISTS") ? @"/nonexistent" : list;
+            size_t pages = nestvane::prefetch::start(cached.fileSystemRepresentation);
+            if (!pages) pages = nestvane::prefetch::start(ShippedBootLists().fileSystemRepresentation);
+            size_t filePages = nestvane::prefetch::startFiles([cached stringByAppendingString:@"-files"].fileSystemRepresentation, resources);
+            if (!filePages)
+                filePages = nestvane::prefetch::startFiles([ShippedBootLists() stringByAppendingString:@"-files"].fileSystemRepresentation, resources);
             if (!getenv("NESTVANE_NO_DATA_PREFETCH"))
                 nestvane::prefetch::startFiles([list stringByAppendingString:@"-data"].fileSystemRepresentation, database + ".files", 2);
             NSLog(@"reading in %zu code pages and %zu pages of the system image", pages, filePages);

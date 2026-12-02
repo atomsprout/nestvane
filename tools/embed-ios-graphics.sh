@@ -82,6 +82,13 @@ for name in libEGL libGLESv2; do
     /usr/bin/codesign --force --sign "$identity" "$frameworks/$name.framework"
 done
 /usr/bin/codesign --force --sign "$identity" "$gfxstream"
+# The boot lists of this build, when tools/boot-lists.sh has fetched them from a start on a test device:
+# the first start after installing reads ahead with them (ios/App.mm, ShippedBootLists).
+lists="$(cd "$(dirname "$0")/.." && pwd)/generated/boot-lists"
+if [[ -f "$lists/boot-lists-124" ]]; then
+    mkdir -p "$packed/BootLists"
+    cp "$lists"/boot-lists-124 "$lists"/boot-lists-124-files "$lists"/boot-lists-124-table "$packed/BootLists/" 2>/dev/null || true
+fi
 /usr/bin/codesign --force --sign "$identity" --preserve-metadata=identifier,entitlements,requirements,flags "$packed"
 /usr/bin/codesign --verify --deep --strict "$packed"
 mv "$packed" "$output"
