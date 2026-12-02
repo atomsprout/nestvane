@@ -1,0 +1,36 @@
+# The JIT probe (experiments/jit-probe/run.sh): DEVELOPMENT_TEAM comes from JITPROBE_TEAM.
+name: JITProbe
+options: {bundleIdPrefix: dev.nestvane.jitprobe}
+settings:
+  DEVELOPMENT_TEAM: ${JITPROBE_TEAM}
+  CODE_SIGN_STYLE: Automatic
+  CLANG_CXX_LANGUAGE_STANDARD: c++20
+  GCC_OPTIMIZATION_LEVEL: "2"
+targets:
+  Probe:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - {path: Probe, excludes: [interpreter-bench.c]}
+      - {path: Probe/interpreter-bench.c, compilerFlags: "-ffreestanding -fno-builtin -fno-jump-tables -fno-vectorize -fno-slp-vectorize"}
+      - ../../runtime/Runtime.cpp
+      - ../../runtime/GuestSpace.cpp
+      - ../../runtime/NativeCode.cpp
+      - ../../runtime/FastPath.cpp
+      - ../../runtime/NativeEntry.S
+      - ../../runtime/NoNativeCode.cpp
+      - ../../runtime/AArch64.cpp
+      - ../../tools/no-aot.cpp
+      - {path: ../../tools/bench-interpreter.cpp, compilerFlags: "-Dmain=bench_interpreter_main"}
+    info:
+      path: Probe/Info.plist
+      properties:
+        UILaunchScreen: {}
+        CFBundleDisplayName: JITProbe
+        UIApplicationSceneManifest: {UIApplicationSupportsMultipleScenes: false}
+    settings:
+      HEADER_SEARCH_PATHS: "$(SRCROOT)/../../runtime"
+      GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) NESTVANE_PAGE_SIZE=16384"
+      TARGETED_DEVICE_FAMILY: "1,2"
+      OTHER_LDFLAGS: "-framework UIKit -framework Foundation"
