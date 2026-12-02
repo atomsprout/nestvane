@@ -11,7 +11,7 @@ NESTVANE_PAGE_SIZE=16384 tools/prepare-property-reader.sh "$root"
 python3 tools/build-native-code.py generated/native-code "$root" "${@:2}" | tail -1
 build=generated/native-build
 mkdir -p "$build"
-for source in Runtime GuestSpace AArch64 DynamicProbe ProbeLinux ProbeData ProbeBinder Ext4 NativeCode; do
+for source in Runtime GuestSpace Jit JitTranslate AArch64 DynamicProbe ProbeLinux ProbeData ProbeBinder Ext4 NativeCode; do
     xcrun clang++ -O2 -std=c++20 -Wall -Wextra -Werror -Iruntime -DNESTVANE_PAGE_SIZE=16384 -c runtime/$source.cpp -o "$build/$source.o" &
 done
 wait

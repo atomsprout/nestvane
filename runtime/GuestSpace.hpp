@@ -7,6 +7,9 @@
 
 namespace nestvane {
 
+class GuestSpace;
+namespace jit { struct Space; void release(Space*); void inherit(const GuestSpace&, GuestSpace&); }
+
 // The address space of one guest process whose code runs natively (see results/G0.md, "稀疏地址空间的实现").
 //
 // Guest memory is host memory at an offset that depends on the chunk the guest address is in:
@@ -105,8 +108,15 @@ public:
     // The dynamic linker's code: the kernel layer tells its address space reservations by it.
     void setLinker(uint64_t start, uint64_t end) { linker_ = {start, end - start}; }
     bool inLinker(uint64_t pc) const { return pc - linker_.start < linker_.length; }
+    // Code the optional JIT translated, or may translate and has not been asked to (4): safe on any thread.
+    bool jitCode(uint64_t pc) const {
+        return jitState_ && pc - jitLow < jitHigh - jitLow && (jitState_[(pc - jitLow) >> 13] & (1 << ((pc >> 12) & 1) | 4));
+    }
     bool hasCode(uint64_t pc) const {
         if (pc - lastCode_.start < lastCode_.length) return true;
+        // Code the optional JIT translated for this space (Jit.hpp), 4 KiB at a time, or may translate and
+        // has not been asked to: native execution asks it to, once.
+        if (jitCode(pc)) return true;
         // Code without a translation is interpreted one instruction after another, and each one asks.
         if (pc - lastGap_.start < lastGap_.length) return false;
         uint64_t below = 0, above = UINT64_MAX;
@@ -121,6 +131,10 @@ public:
         lastGap_ = {below, above - below};
         return false;
     }
+    // The optional JIT's record of this space (Jit.hpp), and its per-8-KiB state of the JIT's window.
+    jit::Space* jitSpace() const { return jit_; }
+    void setJitSpace(jit::Space* space, const uint8_t* state) { jit_ = space; jitState_ = state; }
+    static constexpr uint64_t jitLow = 0x1'0000'0000, jitHigh = 0x1'8000'0000;  // jit::windowLow, windowHigh
     // The records the dynamic linker reads to load translated files where they were translated for
     // (see experiments/aosp/patch.py): where the process's table is, and which files are in it.
     struct Prelink {
@@ -179,6 +193,8 @@ private:
     std::vector<CodeRange> code_;
     mutable struct { uint64_t start = 0, length = 0; } lastCode_, lastGap_;
     bool interpreted_ = false;
+    jit::Space* jit_ = nullptr;
+    const uint8_t* jitState_ = nullptr;
     struct { uint64_t start = 0, length = 0; } linker_;
     uint64_t reserved_ = 0;
     std::atomic<uint64_t> generation_{0};

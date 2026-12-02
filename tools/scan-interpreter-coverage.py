@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Lists the instructions in native libraries that the interpreter has no implementation for.
 
-    xcrun clang++ -O2 -std=c++20 -Iruntime runtime/Runtime.cpp runtime/GuestSpace.cpp runtime/NativeCode.cpp \
+    xcrun clang++ -O2 -std=c++20 -Iruntime runtime/Runtime.cpp runtime/GuestSpace.cpp runtime/Jit.cpp runtime/JitTranslate.cpp runtime/NativeCode.cpp \
         runtime/NativeEntry.S runtime/NoNativeCode.cpp runtime/AArch64.cpp tools/no-aot.cpp \
         tools/scan-interpreter-coverage.cpp -o generated/scan-interpreter-coverage
     tools/scan-interpreter-coverage.py lib1.so lib2.so ...

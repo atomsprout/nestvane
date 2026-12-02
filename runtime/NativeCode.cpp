@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "GuestSpace.hpp"
+#include "Jit.hpp"
 #include "Runtime.hpp"
 
 #include <algorithm>
@@ -214,6 +215,8 @@ Registry& registry() {
         }
         result.codeStart = result.modules.front().codeStart;
         result.codeEnd = result.modules.back().stubsBegin;
+        jit::setTable({result.tableFile, result.low, result.covered, result.made.get(), result.pages, result.table, result.signalPage});
+        jit::setRunning(&runningOnWorker);
         return result;
     }();
     return instance;
@@ -228,7 +231,9 @@ Loaded* loadedFor(uint64_t hostPc) {
 // The guest instruction whose translation starts at or before a host pc, and whether it starts
 // exactly there. False outside translated code.
 bool guestCode(uint64_t hostPc, uint64_t& guestPc, bool& atStart) {
+    if (jit::inCode(hostPc)) return jit::guestCode(hostPc, guestPc, atStart);
     const auto* loaded = loadedFor(hostPc);
+    if (!loaded) return false;
     // Stubs and out-of-line paths follow a module's last instruction. Nothing in them can fault, and
     // the translations are in several images, so what lies beyond is not known to be code at all.
     if (hostPc >= loaded->stubsBegin) return false;
@@ -316,7 +321,7 @@ void onSignal(int number, siginfo_t* info, void* raw) {
     const bool ours = mine && mine->active.load(std::memory_order_relaxed);
     const uint64_t pc = state.__pc;
     const auto& all = registry();
-    const bool inCode = pc >= all.codeStart && pc < all.codeEnd;
+    const bool inCode = (pc >= all.codeStart && pc < all.codeEnd) || jit::inCode(pc);
     int reason = leftByFault;
     if (number == preemptionSignal) {
         // Only between two guest instructions is everything the guest can see in its registers.
@@ -786,7 +791,12 @@ namespace {
 // the start of translated code.
 bool loadContext(const CPU& cpu, const GuestSpace& space, uint64_t stack, NativeContext& context) {
     auto& all = registry();
-    const uint64_t entry = all.table[(cpu.pc - all.low) / 4];
+    uint64_t entry = 0;
+    if (cpu.pc - jit::windowLow < jit::windowHigh - jit::windowLow) {
+        if (!jit::translated(space, cpu.pc, &entry)) return false;
+    } else {
+        entry = all.table[(cpu.pc - all.low) / 4];
+    }
     if (!entry || entry == reinterpret_cast<uint64_t>(&nestvane_native_stray) || all.traps.contains(entry)) return false;
     std::memcpy(context.x, cpu.x.data(), sizeof(context.x));
     std::memcpy(context.q, cpu.v.data(), sizeof(context.q));
@@ -796,7 +806,9 @@ bool loadContext(const CPU& cpu, const GuestSpace& space, uint64_t stack, Native
     context.fpsr = cpu.fpsr;
     context.tpidr = cpu.threadPointer;
     context.pc = entry;
-    context.table = reinterpret_cast<uint64_t>(all.table) - all.low * 2;
+    // A space with code the JIT translated for it looks up in its own view of the table (Jit.hpp).
+    const uint64_t view = jit::tableBase(space);
+    context.table = view ? view : reinterpret_cast<uint64_t>(all.table) - all.low * 2;
     context.memoryTable = reinterpret_cast<uint64_t>(space.offsets());
     context.svcEntry = reinterpret_cast<uint64_t>(&nestvane_native_svc);
     context.trapEntry = reinterpret_cast<uint64_t>(&nestvane_native_trap);
@@ -807,7 +819,12 @@ bool loadContext(const CPU& cpu, const GuestSpace& space, uint64_t stack, Native
 bool load(Machine& machine, NativeContext& context) {
     auto& all = registry();
     auto& cpu = machine.cpu;
-    if (cpu.pc < all.low || cpu.pc >= all.high || cpu.pc % 4 || !makePage(cpu.pc)) return false;
+    if (cpu.pc % 4) return false;
+    if (cpu.pc - jit::windowLow < jit::windowHigh - jit::windowLow) {
+        if (!jit::translated(*machine.space, cpu.pc) && !jit::make(*machine.space, cpu.pc)) return false;
+    } else if (cpu.pc < all.low || cpu.pc >= all.high || !makePage(cpu.pc)) {
+        return false;
+    }
     // Rewritten code keeps the host address it computed in x28 for the next access through the same
     // register, and x28 is kept across leaving native code. If memory moved meanwhile (shared at a
     // fork, made private on a write, given host memory), x28 still pointed at the old place: a loop
@@ -827,10 +844,15 @@ bool load(Machine& machine, NativeContext& context) {
 // The same on a worker, which does not make pages of the table: only the main loop does.
 bool loadOnWorker(const CPU& cpu, const GuestSpace& space, NativeContext& context) {
     auto& all = registry();
-    if (cpu.pc < all.low || cpu.pc >= all.high || cpu.pc % 4) return false;
+    if (cpu.pc % 4) return false;
     // Memory moved since the thread last entered: the main loop looks at x28 first (load).
     if (cpu.spaceGeneration != space.generation()) return false;
-    if (!all.made[(cpu.pc - all.low) * 2 / GuestSpace::page].load(std::memory_order_acquire)) return false;
+    if (cpu.pc - jit::windowLow < jit::windowHigh - jit::windowLow) {
+        if (!jit::translated(space, cpu.pc)) return false;
+    } else if (cpu.pc < all.low || cpu.pc >= all.high ||
+               !all.made[(cpu.pc - all.low) * 2 / GuestSpace::page].load(std::memory_order_acquire)) {
+        return false;
+    }
     return loadContext(cpu, space, cpu.sp & 0x00ff'ffff'ffff'ffffULL, context);
 }
 
@@ -925,7 +947,8 @@ Exit settle(Machine& machine, const Result& result) {
         machine.fault(cpu.pc, cpu.pc);
         return Exit::lost;
     }
-    if (result.faultPc >= all.codeStart && result.faultPc < all.codeEnd && guestCode(result.faultPc, guestPc, atStart)) {
+    if (((result.faultPc >= all.codeStart && result.faultPc < all.codeEnd) || jit::inCode(result.faultPc)) &&
+        guestCode(result.faultPc, guestPc, atStart)) {
         cpu.pc = guestPc;
         lastFault = result.faultAddress;
         // A look-up in a page of the table that had not been made yet: now it is, if a module has code there.
@@ -933,6 +956,18 @@ Exit settle(Machine& machine, const Result& result) {
         if (result.faultAddress >= tableStart && result.faultAddress < tableStart + (all.covered - all.low) * 2) {
             const uint64_t target = all.low + (result.faultAddress - tableStart) / 2;
             if (!all.made[(target - all.low) * 2 / GuestSpace::page].load(std::memory_order_acquire) && makePage(target)) return Exit::retry;
+            // Code without a translation, which the JIT translates for this space if it may: the look-up is
+            // made again, in the space's own view of the table from now on.
+            if (target - jit::windowLow < jit::windowHigh - jit::windowLow && jit::make(space, target)) return Exit::retry;
+        }
+        // The same in the space's own view: code of the window, or a page of the common table that the
+        // view has not made readable yet.
+        if (uint64_t target = 0; jit::inView(space, result.faultAddress, target)) {
+            if (target - jit::windowLow < jit::windowHigh - jit::windowLow) {
+                if (jit::make(space, target)) return Exit::retry;
+            } else if (jit::viewFault(space, result.faultAddress, [](uint64_t pc) { return makePage(pc); })) {
+                return Exit::retry;
+            }
         }
         // Mapped memory that nothing has written yet has no host pages. The interpreter reads it as
         // zeros without giving it any, so native code would fault there again and again.
@@ -1266,6 +1301,13 @@ bool offload(Machine& machine, uint64_t ticket) {
     return false;
 }
 
+bool runningOnWorker(const GuestSpace& space) {
+    std::lock_guard lock(pool.mutex);
+    for (const auto& worker : pool.workers)
+        if (worker->state == Worker::State::assigned && !worker->interpreting && worker->space.get() == &space) return true;
+    return false;
+}
+
 bool offloadInterpreter(Machine& machine, uint64_t ticket, const SpaceCode& code) {
     if (pool.outstanding.load(std::memory_order_relaxed) == pool.workers.size() || !machine.space) return false;
     std::lock_guard lock(pool.mutex);
@@ -1381,6 +1423,7 @@ std::string statistics() {
             << "; went back into the interpreted code after a fault " << counters.workerReentered.load(std::memory_order_relaxed)
             << ", by returning " << counters.workerReturned.load(std::memory_order_relaxed) << '\n';
     }
+    out << jit::statistics();
     out << "  native execution time: " << milliseconds(counters.nativeTime) << " ms in guest code, "
         << registry().madePages * GuestSpace::page / (1024 * 1024) << " MiB of code table made (" << madeAhead
         << " of " << registry().madePages << " pages ahead of need, from a plan of " << planSize << ")\n  "

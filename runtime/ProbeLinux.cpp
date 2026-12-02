@@ -1,5 +1,6 @@
 #include "ProbeLinux.hpp"
 #include "NativeCode.hpp"
+#include "Jit.hpp"
 #include <fcntl.h>
 #include <filesystem>
 #include <sys/stat.h>
@@ -207,6 +208,11 @@ void changeRange(Machine& machine, uint64_t start, uint64_t end, std::optional<u
     // The segments are in address order and do not overlap: only those that reach into the range are
     // looked at and replaced. A process has thousands, and a boot changes ranges a hundred thousand times.
     auto& all = machine.segments;
+    // Translations the JIT made of code in the range are of what was mapped there (Jit.hpp). Code made
+    // writable or no longer executable may not be translated again (until mapped anew); host pages
+    // of a library on the data image are writable to the host whatever the guest's protection.
+    if (!advice && machine.space && machine.space->jitSpace())
+        jit::invalidate(*machine.space, start, end, !flags || (*flags & 2) || !(*flags & 1));
     if (static const bool check = std::getenv("NESTVANE_CHECK_SEGMENTS"); check)
         for (size_t index = 1; index < all.size(); ++index)
             if (all[index].address < all[index - 1].address + all[index - 1].mappedSize()) std::abort();
@@ -6565,6 +6571,31 @@ uint64_t ProbeLinux::map(Machine& machine) {
             // takes over until the code returns; anywhere else the look-up would read memory that is no
             // table, so the whole process is interpreted from here on.
             const bool inPlace = native::covers(start, end);
+            // The optional JIT may translate it for this process (Jit.hpp): code of an installed app (in its
+            // APK or unpacked) or put in /data/local/tmp from a shell, not the few system libraries without a
+            // translation, whose processes would take the views of the table that an app's needs (they are
+            // few: each is 8 GiB of addresses).
+            const auto appCode = [](const std::string& path) {
+                return path.starts_with("/data/app/") || path.starts_with("/data/data/") || path.starts_with("/data/user/") ||
+                       path.starts_with("/data/local/tmp/");
+            };
+            if (inPlace && !(x[2] & 2) && appCode(fd.path)) {
+                // Which process matters more, when two want the JIT's views: Android's oom_score_adj.
+                static ProbeLinux* probe = nullptr;
+                static Machine* running = nullptr;
+                if (!probe) {
+                    probe = this;
+                    running = &machine;
+                    jit::setImportance([](const GuestSpace& space) {
+                        for (const auto& [id, process] : probe->processes) {
+                            const auto* own = process == probe->current->process.get() ? running->space.get() : process->space.get();
+                            if (own == &space) return process->oomScoreAdjustment;
+                        }
+                        return 0;
+                    });
+                }
+                jit::allow(*machine.space, start, end);
+            }
             if (!machine.space->interpreted() && androidLogObserver) {
                 std::string name = fd.path.substr(0, 200);
                 for (char& character : name)
@@ -9721,7 +9752,7 @@ std::string ProbeLinux::memoryReport(const Machine& machine) const {
     // The host's address space is what runs out first (every guest process's memory is somewhere in
     // it): how much each process has reserved there, largest first, by the name of its main thread.
     {
-        struct Reserved { uint64_t pid, bytes; int adjustment; std::string name; };
+        struct Reserved { uint64_t pid, bytes; int adjustment; std::string name; bool jit; };
         std::vector<Reserved> reserved;
         uint64_t all = 0;
         uint64_t sharedAll = 0, madePrivateAll = 0;
@@ -9732,7 +9763,7 @@ std::string ProbeLinux::memoryReport(const Machine& machine) const {
             if (const auto main = threads.find(id); main != threads.end())
                 name.assign(reinterpret_cast<const char*>(main->second.name.data()),
                             strnlen(reinterpret_cast<const char*>(main->second.name.data()), main->second.name.size()));
-            reserved.push_back({id, space->reservedBytes(), process->oomScoreAdjustment, std::move(name)});
+            reserved.push_back({id, space->reservedBytes(), process->oomScoreAdjustment, std::move(name), jit::viewed(*space)});
             all += reserved.back().bytes;
             sharedAll += space->sharedBytes();
             madePrivateAll += space->madePrivate();
@@ -9742,7 +9773,7 @@ std::string ProbeLinux::memoryReport(const Machine& machine) const {
             << "; megabytes they point at in shared memory " << sharedAll / MiB << " (counted in each), made their own since "
             << madePrivateAll << "\n   ";
         for (const auto& row : reserved)
-            out << " " << row.name << "(" << row.pid << "," << row.adjustment << "):" << row.bytes / MiB;
+            out << " " << row.name << "(" << row.pid << "," << row.adjustment << "):" << row.bytes / MiB << (row.jit ? "+jit" : "");
         out << "\n";
     }
     // NESTVANE_MEMORY_DETAIL=all: for every process, the megabytes that have host memory and those with

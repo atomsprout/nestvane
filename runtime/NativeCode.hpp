@@ -12,6 +12,7 @@ namespace nestvane {
 struct Machine;
 struct CPU;
 struct SpaceCode;
+class GuestSpace;
 
 // Guest code that was translated ahead of time into host code (tools/build-native-code.py) and is
 // linked into this program. A translation is for one load address, so the kernel layer loads each
@@ -116,6 +117,8 @@ unsigned outstanding();
 // Hands the machine's current thread to a free worker, which runs it natively from cpu.pc. False if
 // there is none, or the instruction at pc is not entered natively. `ticket` names the run.
 bool offload(Machine& machine, uint64_t ticket);
+// Whether a worker runs native code of the space now (the JIT may not take its view of the table away).
+bool runningOnWorker(const GuestSpace& space);
 // Hands the machine's current thread to a free worker that interprets it there (FastPath.hpp,
 // interpretInSpace) in `code`, as long as it can. False if there is no free worker. Taken back like a
 // native run; settle then says Exit::interpret, with pc at the instruction the worker did not run.

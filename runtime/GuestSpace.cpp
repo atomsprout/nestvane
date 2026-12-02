@@ -69,6 +69,7 @@ void GuestSpace::attach(void* tables) {
 }
 
 GuestSpace::~GuestSpace() {
+    if (jit_) jit::release(jit_);
     for (const auto& run : runs_) munmap(run.memory - guardBefore, guardBefore + run.length + guardAfter);
     for (const auto& piece : retired_) munmap(piece.memory, piece.length);
     if (tables_) munmap(tables_, tableBytes);
@@ -247,6 +248,8 @@ std::unique_ptr<GuestSpace> GuestSpace::fork(const std::vector<bool>* shareable,
     child->shared_ = shared_;
     child->sharedBits_ = sharedBits_;
     child->sharedChunks_ = sharedChunks_;
+    // The optional JIT's ranges of code it may translate go with it (not its translations' view).
+    if (jit_) jit::inherit(*this, *child);
     for (const auto& run : runs_) {
         uint8_t* memory = child->reserve(nullptr, guardBefore + run.length + guardAfter);
         if (!memory) return nullptr;

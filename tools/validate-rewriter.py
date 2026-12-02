@@ -5,7 +5,9 @@ as experiments/g0/e3/rewrite.py translates it, with x25 pointing at a context th
 x25-x28 and x27 at a table of memory offsets that are all zero (guest addresses are host addresses).
 The general registers, the flags, a block of memory and a block of the stack must come out the same.
 
-usage: validate-rewriter.py <work directory>
+usage: validate-rewriter.py <work directory> [<library> <count>] [--jit <tools/jit-translate>]
+
+With --jit the translations are those of the optional JIT (runtime/JitTranslate.cpp) instead.
 """
 import os
 import random
@@ -161,7 +163,24 @@ def encodings(work, sources):
     return result
 
 
+def jit_lines(index, words):
+    """The same test translated by the optional JIT's translator (tools/jit-translate.cpp), with --jit."""
+    pc = 0x100000 + index * 0x1000
+    result = subprocess.run([JIT, hex(pc)] + [hex(w) for w in words], capture_output=True, text=True, check=True).stdout
+    body = []
+    for line in result.splitlines():
+        body += ["\t.long " + word for word in line.split()]
+    return body, [], {}
+
+
+JIT = None
+# VALIDATE_REWRITER_ALL=1: sample any instruction of the library, not only ones that name a guest register.
+ALL = os.environ.get("VALIDATE_REWRITER_ALL") == "1"
+
+
 def translated_lines(index, words):
+    if JIT:
+        return jit_lines(index, words)
     r = rewrite.Rewriter.__new__(rewrite.Rewriter)
     r.base, r.name, r.host_lr, r.table, r.symbols = 0, "t%d" % index, False, True, False
     r.out, r.counts, r.reuse, r.split, r.far = [], {}, True, True, []
@@ -210,7 +229,7 @@ def sampled(path, count):
     for at in range(offset, offset + filesz - 3, 4):
         w, = struct.unpack_from("<I", data, at)
         fields = rewrite.register_fields(w)
-        if not fields or not any(w >> field & 31 in rewrite.GUEST_ONLY for field in fields):
+        if not fields or not (ALL or any(w >> field & 31 in rewrite.GUEST_ONLY for field in fields)):
             continue
         if w & 0x1C000000 == 0x14000000 or w & 0x3F000000 == 0x08000000:  # branches, system; exclusive
             continue
@@ -243,6 +262,10 @@ def sampled(path, count):
 
 
 def main():
+    global JIT
+    if "--jit" in sys.argv:
+        JIT = sys.argv[sys.argv.index("--jit") + 1]
+        del sys.argv[sys.argv.index("--jit"):sys.argv.index("--jit") + 2]
     work = sys.argv[1]
     if len(sys.argv) > 3 and not sys.argv[2].startswith("--"):
         TESTS[:] = sampled(sys.argv[2], int(sys.argv[3]))

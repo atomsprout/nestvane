@@ -18,6 +18,7 @@
 #include "HostSocket.hpp"
 #include "IOSCamera.hpp"
 #include "IOSVideoDecoder.hpp"
+#include "Jit.hpp"
 #include "Validation.hpp"
 
 static void StartReadAhead();
@@ -511,8 +512,24 @@ static NSString* const GoogleServicesKey = @"GoogleServices";
 static NSString* const RootEnabledKey = @"RootEnabled";
 // On an iPad: Android is given a tablet's density, and lays its screens out as on a tablet (1.16, off by default).
 static NSString* const TabletLayoutKey = @"TabletLayout";
+// The optional JIT (2.0, runtime/Jit.hpp): from the next launch, code that has no translation runs natively
+// when a debugger attaches as the app starts (StikDebug; Xcode or lldb on iOS 17.0-17.3).
+static NSString* const JITKey = @"JIT";
 static NSString* const RootGrantPrefix = @"RootGrant:";
 static NSString* const RootProfilePrefix = @"RootProfile:";
+// What the JIT did at this launch, in a few words, for Settings.
+static NSString* JITStatus() {
+    if (nestvane::jit::active()) return @"Running";
+    if (!getenv("NESTVANE_JIT")) return @"";
+    return @"No debugger at launch";
+}
+static NSString* JITFooter() {
+    return @"Apps' own native code (games, Flutter, React Native, browsers' engines) runs 70 to 90 times slower than the rest of "
+           @"Android, because iOS does not let apps make code. With a debugger attached as Nestvane starts it may, and that code "
+           @"is translated and runs at nearly full speed. Turn this on, then start Nestvane from StikDebug each time (iOS 17.4 "
+           @"and later), or attach Xcode or lldb and detach again (iOS 17.0 to 17.3). Without a debugger Nestvane starts as "
+           @"usual. It takes effect the next time Nestvane starts, and uses 64 MB more memory.";
+}
 static NSInteger GuestDisplayRate() {
     static const NSInteger launchedWith = std::atoi(getenv("NESTVANE_DISPLAY_HZ") ?: "");
     if (launchedWith) return launchedWith;
@@ -1190,6 +1207,8 @@ static void AskForRoot(NSString* name) {
               arrayByAddingObjectsFromArray:(tablet ? @[@{@"symbol": @"rectangle.split.2x1", @"title": @"Tablet layout (experimental)",
                                                           @"detail": @"", @"url": @"", @"switch": TabletLayoutKey}] : @[])]
               arrayByAddingObject:row(@"folder", @"Shared files", @"Open in Files", files)]]},
+        @{@"title": @"Speed", @"footer": JITFooter(),
+          @"rows": @[@{@"symbol": @"bolt", @"title": @"JIT (needs a debugger)", @"detail": JITStatus(), @"url": @"", @"switch": JITKey}]},
         @{@"title": @"App stores", @"footer": @"F-Droid, the store of free and open-source apps, is always there. Google services adds microG, an open-source stand-in for Google Play services, and Aurora Store, which installs apps from Google Play; neither is made by Google. A Google account you do not use for anything else is safest. Changes take effect the next time Android starts.",
           @"rows": @[@{@"symbol": @"bag", @"title": @"Google services", @"detail": @"", @"url": @"", @"switch": GoogleServicesKey}]},
         @{@"title": @"Root", @"footer": RootFooter(),
@@ -2890,6 +2909,12 @@ int main(int argc, char* argv[]) {
         [[NSData dataWithBytes:report.data() length:report.size()]
             writeToURL:[documents URLByAppendingPathComponent:@"memory-limits.txt"] atomically:YES];
     }
+    // The JIT's executable memory is made before anything else runs: on iOS 26 and later the debugger writes
+    // it while the app stands still, and must have detached before Android's first fault.
+    @autoreleasepool {
+        if ([NSUserDefaults.standardUserDefaults boolForKey:JITKey] && !getenv("NESTVANE_JIT")) setenv("NESTVANE_JIT", "1", 1);
+    }
+    nestvane::jit::prepare();
     StartReadAhead();
     nestvane::ProbeLinux::setHostVolumeSource(deviceVolume);
     // Android's codec service decodes H.264 and HEVC with the phone's decoders (NESTVANE_NO_HARDWARE_VIDEO

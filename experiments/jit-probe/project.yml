@@ -16,6 +16,8 @@ targets:
       - {path: Probe/interpreter-bench.c, compilerFlags: "-ffreestanding -fno-builtin -fno-jump-tables -fno-vectorize -fno-slp-vectorize"}
       - ../../runtime/Runtime.cpp
       - ../../runtime/GuestSpace.cpp
+      - ../../runtime/Jit.cpp
+      - ../../runtime/JitTranslate.cpp
       - ../../runtime/NativeCode.cpp
       - ../../runtime/FastPath.cpp
       - ../../runtime/NativeEntry.S

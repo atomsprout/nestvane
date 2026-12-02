@@ -985,6 +985,8 @@ uint64_t interpretInSpace(CPU& cpu, const GuestSpace& space, const SpaceCode& co
         if (!(state.ran & 1023) && stop.load(std::memory_order_relaxed)) break;
         const uint64_t pc = cpu.pc;
         if (pc - code.start >= code.end - code.start || (pc & 3)) { reason = 0; break; }
+        // Code the JIT translated (or may) runs natively: the main loop takes the thread back for it.
+        if (space.jitCode(pc)) { reason = 0; break; }
         uint32_t word;
         if (code.base) {
             std::memcpy(&word, code.base + (pc - code.start), sizeof(word));
