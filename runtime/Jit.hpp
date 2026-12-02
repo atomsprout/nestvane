@@ -22,8 +22,8 @@ class GuestSpace;
 namespace nestvane::jit {
 
 // The guest addresses whose code may be translated here: those for code without a translation and
-// WebView's (native::foreignLow to native::webViewBase + native::webViewSize).
-inline constexpr uint64_t windowLow = 0x1'0000'0000, windowHigh = 0x1'8000'0000;
+// WebView's (native::foreignLow to native::foreignEnd).
+inline constexpr uint64_t windowLow = 0x1'0000'0000, windowHigh = 0x1'C000'0000;
 inline constexpr uint64_t unitBytes = 8192;  // of guest code: a page of the table holds its entries
 
 // Makes executable memory with the debugger's help, if the user asked for the JIT and a debugger is

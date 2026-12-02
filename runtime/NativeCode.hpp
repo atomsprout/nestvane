@@ -45,6 +45,12 @@ inline constexpr uint64_t foreignLow = 0x1'0000'0000, foreignHigh = 0x1'4000'000
 // for code without a translation, and the table of translated code spans it too: the library's code
 // runs in place in the interpreter while the rest of the process stays native.
 inline constexpr uint64_t webViewBase = foreignHigh, webViewSize = 0x4000'0000;
+// More addresses for code without a translation, after WebView's: an app whose own libraries are large
+// (WeChat's are 47-61 MiB each) found no room in the first range, and then the whole process was
+// interpreted. Libraries go here when the first range is full. The table spans these too.
+inline constexpr uint64_t moreForeignLow = webViewBase + webViewSize, moreForeignHigh = moreForeignLow + 0x4000'0000;
+// Where the ranges above end: the arena for everything else starts here.
+inline constexpr uint64_t foreignEnd = moreForeignHigh;
 // Whether the table spans these guest addresses: native code may jump there without harm.
 bool covers(uint64_t start, uint64_t end);
 uint64_t contentKey(std::span<const uint8_t> file);

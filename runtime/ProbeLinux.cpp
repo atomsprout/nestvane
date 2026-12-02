@@ -6206,7 +6206,7 @@ uint64_t ProbeLinux::randomMappingBase() const {
     // With native execution the first addresses are for code without a translation (native::foreignLow).
     // The random part stays in the lower half of the arena whatever the page size is: a base beyond the
     // arena would make every mapping of the process a search for free addresses from the floor.
-    const uint64_t floor = native::enabled() ? native::webViewBase + native::webViewSize : mappingFloor;
+    const uint64_t floor = native::enabled() ? native::foreignEnd : mappingFloor;
     return floor + pages(entropy) * pageSize % ((mappingLimit - floor) / 2);
 }
 
@@ -6219,7 +6219,7 @@ static uint64_t freeMappingAddress(const Machine& machine, uint64_t next, uint64
     constexpr uint64_t chunk = GuestSpace::chunk;
     if (length <= chunk && (next & (chunk - 1)) + length > chunk) next = (next + chunk - 1) & ~(chunk - 1);
     if (next <= mappingLimit - length) return next;
-    auto candidate = native::enabled() ? native::webViewBase + native::webViewSize : mappingFloor;
+    auto candidate = native::enabled() ? native::foreignEnd : mappingFloor;
     for (const auto& segment : machine.segments) {
         if (candidate > mappingLimit - length) return 0;
         if (segment.address >= candidate + length) return candidate;
@@ -6228,15 +6228,22 @@ static uint64_t freeMappingAddress(const Machine& machine, uint64_t next, uint64
     return candidate <= mappingLimit - length ? candidate : 0;
 }
 
-// The lowest free addresses among those set aside for code without a translation, or 0.
-static uint64_t freeForeignAddress(const Machine& machine, uint64_t length) {
-    auto candidate = native::foreignLow;
+// The lowest free addresses among those set aside for code without a translation, or 0: in the first
+// range, or when it has no room, in the one after WebView's.
+static uint64_t freeForeignAddress(const Machine& machine, uint64_t length, uint64_t low, uint64_t high) {
+    auto candidate = low;
     for (const auto& segment : machine.segments) {
         if (segment.address + segment.mappedSize() <= candidate) continue;
         if (segment.address >= candidate + length) break;
         candidate = pageAlignedLength(segment.address + segment.mappedSize());
     }
-    return candidate <= native::foreignHigh && length <= native::foreignHigh - candidate ? candidate : 0;
+    return candidate <= high && length <= high - candidate ? candidate : 0;
+}
+static uint64_t freeForeignAddress(const Machine& machine, uint64_t length) {
+    // NESTVANE_TEST_ONE_FOREIGN_RANGE=1 uses only the first, as up to 1.30, for comparing.
+    static const bool oneRange = std::getenv("NESTVANE_TEST_ONE_FOREIGN_RANGE");
+    if (const auto first = freeForeignAddress(machine, length, native::foreignLow, native::foreignHigh); first || oneRange) return first;
+    return freeForeignAddress(machine, length, native::moreForeignLow, native::moreForeignHigh);
 }
 
 uint64_t ProbeLinux::map(Machine& machine) {
@@ -6306,7 +6313,7 @@ uint64_t ProbeLinux::map(Machine& machine) {
         }() ? freeForeignAddress(machine, length) : 0;
     // A hint in the arena is taken when the range is free, as Linux takes it. V8 places its code range
     // near its own code this way, and gives up when every mapping lands somewhere else.
-    const uint64_t arenaFloor = native::enabled() ? native::webViewBase + native::webViewSize : mappingFloor;
+    const uint64_t arenaFloor = native::enabled() ? native::foreignEnd : mappingFloor;
     const bool highHint = !atAddress && !lowHint && !forLibrary && !forCode && hint >= arenaFloor && length <= mappingLimit - hint &&
                           !overlaps(hint, false);
     const bool webView = !atAddress && anon && !(x[2] & 7) && length == native::webViewSize && machine.space &&

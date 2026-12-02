@@ -134,7 +134,7 @@ public:
     // The optional JIT's record of this space (Jit.hpp), and its per-8-KiB state of the JIT's window.
     jit::Space* jitSpace() const { return jit_; }
     void setJitSpace(jit::Space* space, const uint8_t* state) { jit_ = space; jitState_ = state; }
-    static constexpr uint64_t jitLow = 0x1'0000'0000, jitHigh = 0x1'8000'0000;  // jit::windowLow, windowHigh
+    static constexpr uint64_t jitLow = 0x1'0000'0000, jitHigh = 0x1'C000'0000;  // jit::windowLow, windowHigh
     // The records the dynamic linker reads to load translated files where they were translated for
     // (see experiments/aosp/patch.py): where the process's table is, and which files are in it.
     struct Prelink {

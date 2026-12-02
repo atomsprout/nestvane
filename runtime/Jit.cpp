@@ -25,7 +25,7 @@ extern "C" int csops(pid_t pid, unsigned int ops, void* useraddr, size_t usersiz
 
 namespace nestvane::jit {
 
-static_assert(windowLow == native::foreignLow && windowHigh == native::webViewBase + native::webViewSize);
+static_assert(windowLow == native::foreignLow && windowHigh == native::foreignEnd);
 static_assert(windowLow == GuestSpace::jitLow && windowHigh == GuestSpace::jitHigh);
 
 namespace {

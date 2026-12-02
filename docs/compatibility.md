@@ -90,7 +90,7 @@ was saved, and they were uninstalled again, six or four at a time in one start o
 
 | App | Source | Result |
 | --- | --- | --- |
-| WeChat (微信) | weixin.qq.com | Opens to its splash screen after about 90 seconds: its own loader maps its libraries, and part of them is interpreted |
+| WeChat (微信) | weixin.qq.com | Opens to its sign-in screen since 1.31 (8.0.80, ten times in a row on the iPhone 14 and on the iPad Air, 2 December 2026). Before, its own libraries (47–61 MiB each) found no room among the addresses for code without a translation, and the whole app was interpreted: about 90 seconds to its splash screen |
 | QQ | im.qq.com | Opens to its splash screen |
 | Alipay (支付宝) | alipay.com | Opens to its sign-in screen |
 | Bilibili (哔哩哔哩) | app.bilibili.com | Installs (before 1.13 it was refused: see below); no screen within 90 seconds |
