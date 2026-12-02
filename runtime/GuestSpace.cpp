@@ -615,7 +615,7 @@ bool GuestSpace::guestAddress(uint64_t hostAddress, uint64_t& address, bool* inR
     return false;
 }
 
-int GuestSpace::locate(uint64_t hostAddress, uint64_t& address) const {
+int GuestSpace::locate(uint64_t hostAddress, uint64_t& address, uint64_t* runGuest, uint64_t* runLength) const {
     if (hostAddress - voidOffset < size + chunk) {
         address = hostAddress - voidOffset;
         return 6;
@@ -624,12 +624,16 @@ int GuestSpace::locate(uint64_t hostAddress, uint64_t& address) const {
         const uint64_t start = reinterpret_cast<uint64_t>(run.memory);
         if (hostAddress - (start - guardBefore) >= guardBefore + run.length + guardAfter) continue;
         address = hostAddress - (start - run.guest);
+        if (runGuest) *runGuest = run.guest;
+        if (runLength) *runLength = run.length;
         return hostAddress - start < run.length ? 1 : 2;
     }
     for (const auto& run : shared_) {
         const uint64_t start = reinterpret_cast<uint64_t>(run->memory);
         if (hostAddress - (start - guardBefore) >= guardBefore + run->length + guardAfter) continue;
         address = hostAddress - (start - run->guest);
+        if (runGuest) *runGuest = run->guest;
+        if (runLength) *runLength = run->length;
         return hostAddress - start < run->length ? 3 : 4;
     }
     for (const auto& piece : retired_) {

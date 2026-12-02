@@ -267,7 +267,7 @@ struct Counters {
     uint64_t runs = 0, syscalls = 0, faults = 0, preemptions = 0, traps = 0, lost = 0, ticks = 0;
     uint64_t faultsBySignal[32] = {};
     uint64_t nativeTime = 0, activationTime = 0, tableBytes = 0;  // mach time units
-    uint64_t unmapped = 0, backed = 0, privatized = 0, privatizeTime = 0, rebased = 0;
+    uint64_t unmapped = 0, backed = 0, privatized = 0, privatizeTime = 0, rebased = 0, joined = 0;
     uint64_t sliceSignals = 0, sliceOutside = 0;
     uint64_t offloads = 0;
     uint64_t interpreterOffloads = 0, workerInterpreted = 0;
@@ -949,6 +949,34 @@ Exit settle(Machine& machine, const Result& result) {
             address >= 0x10000 && address < GuestSpace::size && space.mapped(address) && space.backed(address) &&
             repairFilePage(result.faultAddress, result.faultAccess))
             return Exit::retry;
+        // An access whose base register is in one megabyte and whose address is in the next, where the
+        // two are in different pieces of host memory: it lands in the guard pages between them. Each
+        // writable megabyte is shared on its own (GuestSpace::share), so an object across a megabyte's
+        // end was reached this way at every access, each one left to the interpreter: a start took
+        // 16 s, and a loop over such an object a million faults. The two megabytes become the process's
+        // own, the higher one placed after the lower in host memory, and the access is made again; the
+        // next access across that boundary runs natively.
+        {
+            uint64_t target = 0, runGuest = 0, runLength = 0;
+            const int where = (result.signal == SIGSEGV || result.signal == SIGBUS)
+                                  ? space.locate(result.faultAddress & 0x00ff'ffff'ffff'ffffULL, target, &runGuest, &runLength)
+                                  : 0;
+            if ((where == 2 || where == 4) && target < GuestSpace::size && space.mapped(target)) {
+                const uint64_t targetChunk = target & ~(GuestSpace::chunk - 1);
+                const uint64_t baseChunk = target >= runGuest + runLength ? runGuest + runLength - GuestSpace::chunk : runGuest;
+                const uint64_t low = std::min(baseChunk, targetChunk), high = std::max(baseChunk, targetChunk);
+                if (high - low == GuestSpace::chunk && (space.shared(low) || space.shared(high))) {
+                    try {
+                        if (space.shared(low)) space.makePrivate(low, GuestSpace::chunk);
+                        if (space.shared(high)) space.makePrivate(high, GuestSpace::chunk);
+                        ++counters.joined;
+                        return Exit::retry;
+                    } catch (const std::bad_alloc&) {
+                        // No host addresses: the interpreter does the access, as before.
+                    }
+                }
+            }
+        }
         // A write to a megabyte this process still has as one piece of memory with the process it was
         // forked from or forked (GuestSpace::fork), which the host keeps read-only: the process gets its
         // own copy of the megabyte and the access is made again. A write is the only access that faults
@@ -1318,7 +1346,7 @@ std::string statistics() {
     out << "  native execution: modules " << active << "/" << registry().modules.size() << ", runs " << counters.runs
         << ", syscalls " << counters.syscalls << ", memory given on first touch " << counters.backed
         << ", shared megabytes made own on a write " << counters.privatized << " in " << milliseconds(counters.privatizeTime) << " ms"
-        << ", x28 moved along " << counters.rebased
+        << ", x28 moved along " << counters.rebased << ", megabytes joined across a boundary " << counters.joined
         << ", interpreted after a fault " << counters.faults
         << " (SIGSEGV " << counters.faultsBySignal[SIGSEGV] << ", SIGBUS " << counters.faultsBySignal[SIGBUS]
         << ", SIGILL " << counters.faultsBySignal[SIGILL] << ", SIGTRAP " << counters.faultsBySignal[SIGTRAP]

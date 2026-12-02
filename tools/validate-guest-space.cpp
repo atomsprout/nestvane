@@ -126,6 +126,12 @@ int main() {
         parent.copyIn(at + 3 * chunk, &one, 1);
         check("and the other side keeps the shared one", forked->shared(at + 3 * chunk) && forked->host(at + 3 * chunk)[0] == 0x13 &&
                                                              parent.host(at + 3 * chunk)[0] == 0xee);
+        // Joined across a boundary (NativeCode.cpp): the lower megabyte, then the higher, made the
+        // child's own, end up next to each other in host memory.
+        forked->makePrivate(at + 2 * chunk, chunk);
+        forked->makePrivate(at + 3 * chunk, chunk);
+        check("two megabytes made own in turn are contiguous", forked->host(at + 3 * chunk) == forked->host(at + 2 * chunk) + chunk &&
+                                                                    forked->host(at + 3 * chunk)[0] == 0x13);
         forked.reset();
         check("shared memory outlives the child", parent.host(at)[0] == 0x10 && parent.host(at + 2 * chunk)[0] == 0x12);
     }

@@ -140,7 +140,8 @@ public:
     bool rebase(uint64_t value, uint64_t& rebased) const;
     // For diagnostics: where a host address is. 0 nowhere known, 1 a run's memory, 2 a run's guards,
     // 3 shared memory, 4 shared memory's guards, 5 retired, 6 the void. `guest` is its guest address.
-    int locate(uint64_t hostAddress, uint64_t& guest) const;
+    // With `runGuest` and `runLength`, the guest range of the run or shared memory it is in or beside.
+    int locate(uint64_t hostAddress, uint64_t& guest, uint64_t* runGuest = nullptr, uint64_t* runLength = nullptr) const;
 
     uint64_t reservedBytes() const { return reserved_; }
     // Host pages behind the space's memory, in bytes: resident, written to, and moved to the compressor.
