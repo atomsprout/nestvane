@@ -143,6 +143,19 @@ was saved, and they were uninstalled again, six or four at a time in one start o
 
 Thirty-seven of the fifty open (Mihon since 1.25), and one more (Baidu Netdisk) cannot run on an iPhone at all; of all one hundred and four apps tried, eighty-eight open.
 
+## Two more, tried after 1.30
+
+Tried on 1 December 2026 with 1.30, on an iPhone 14 (iOS 17.3.1) and an iPad Air (M3, iPadOS 27.0.1). The APKs are the
+ones Tencent's app store (应用宝) serves, checked against the MD5 it lists. Each was installed and opened by its launcher
+activity through the app's test channel.
+
+| App | Source | Result |
+| --- | --- | --- |
+| WeChat Read (微信读书) 10.2.2 | 应用宝 | Opens: 8.1 s on the iPhone 14 to its user agreement (not accepted, so signing in and reading were not tried); 5.3 s on the iPad Air to its bookshelf, with an account and an audiobook from an earlier install |
+| Alook Browser 11.8 | 应用宝 | Opens (6.8 s on the iPhone 14, 3.3 s on the iPad Air) and draws its home page, then stops when it loads a page: it brings its own Chromium, whose V8 could not reserve its code range (`Failed to reserve virtual memory for CodeRange`, iPhone 14); on the iPad Air it stopped the same way, the message itself not kept |
+
+Of all one hundred and six apps tried, ninety open (Alook only until it loads a page).
+
 ## What changed in 1.13
 
 Opening many apps one after another, rather than one per start of Android, found more than any single app did.

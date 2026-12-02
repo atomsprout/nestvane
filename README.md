@@ -155,7 +155,7 @@ Version 1.25, on an iPhone 14 (iOS 17.3.1) unless noted. The running record, wit
 | A finger kept moving on a list | 58–60 frames a second; with 120 Hz on, 111–120 (iPhone 17 Pro) |
 | Playing H.264 and HEVC video (hardware decoding) | about 29 frames a second, at 1080p and at 4K |
 | Translated modules | about 1,230, in 12 frameworks |
-| Apps that open, of 104 installed from APK | 88 |
+| Apps that open, of 106 installed from APK | 90 |
 
 1.26 and 1.27 measured level with these: 7.3 s to the launcher on the iPhone 14 (1.26), 7.6 s on the iPad Air (1.27).
 1.28 is faster on the iPad Air: 6.5 s (6504 ms, with 38 apps).
