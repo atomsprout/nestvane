@@ -520,6 +520,7 @@ static NSString* const RootGrantPrefix = @"RootGrant:";
 static NSString* const RootProfilePrefix = @"RootProfile:";
 // What the JIT did at this launch, in a few words, for Settings.
 static NSString* JITStatus() {
+    if (nestvane::jit::roomless()) return @"No room on this device";
     if (nestvane::jit::active()) return @"Running";
     if (!getenv("NESTVANE_JIT")) return @"";
     return @"No debugger at launch";
@@ -529,7 +530,8 @@ static NSString* JITFooter() {
            @"Android, because iOS does not let apps make code. With a debugger attached as Nestvane starts it may, and that code "
            @"is translated and runs at nearly full speed. Turn this on, then start Nestvane from StikDebug each time (iOS 17.4 "
            @"and later), or attach Xcode or lldb and detach again (iOS 17.0 to 17.3). Without a debugger Nestvane starts as "
-           @"usual. It takes effect the next time Nestvane starts, and uses 64 MB more memory.";
+           @"usual. It takes effect the next time Nestvane starts, and uses 64 MB more memory. Each app that uses it needs about 10 GB of "
+           @"address space, which an iPhone 14 (6 GB of memory) does not have left once Android has started.";
 }
 static NSInteger GuestDisplayRate() {
     static const NSInteger launchedWith = std::atoi(getenv("NESTVANE_DISPLAY_HZ") ?: "");

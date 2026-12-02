@@ -142,7 +142,7 @@ TableInfo tableInfo;
 
 struct Counters {
     uint64_t made = 0, reused = 0, refused = 0, full = 0, retranslated = 0, invalidated = 0, viewFaults = 0, views = 0,
-             viewsRefused = 0, viewsTaken = 0, guestBytes = 0, hostBytes = 0, interpreted = 0, translateTime = 0;
+             viewsRefused = 0, viewsTaken = 0, viewsForRoom = 0, fresh = 0, guestBytes = 0, hostBytes = 0, interpreted = 0, translateTime = 0;
     uint64_t refusedBy[6] = {}, refusedPc = 0;
 } counters;
 
@@ -218,18 +218,40 @@ unsigned maxViews() {
     return value;
 }
 
-// Each view takes some 8 GiB of addresses, of which an app has about 512 GiB, and Android's processes most
-// of them. A view is made only when this many are left after it, for the guest's processes to grow into.
+// Each view takes some 10 GiB of addresses, of which an app has 53 GiB on an iPhone 14 and 64 GiB on an
+// iPad Air, and Android's processes most of them. A view is made only when this many are left after it,
+// for the guest's processes to grow into.
 constexpr uint64_t addressReserve = uint64_t{8} << 30;
 
-uint64_t addressesLeft() {
-    task_vm_info_data_t info{};
-    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS ||
-        count < TASK_VM_INFO_REV4_COUNT || info.max_address <= info.min_address)
-        return UINT64_MAX;
-    const uint64_t range = info.max_address - info.min_address;
-    return range > info.virtual_size ? range - info.virtual_size : 0;
+// Whether that many contiguous addresses can be reserved now. TASK_VM_INFO's count (virtual size against
+// the address range) is no guide: on a 6 GB iPhone it says none are left.
+bool reservable(uint64_t bytes) {
+    void* probe = mmap(nullptr, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (probe == MAP_FAILED) return false;
+    munmap(probe, bytes);
+    return true;
+}
+// Whether a view of that size fits with addressReserve left over, in pieces of 1 GiB anywhere.
+bool fitsWithReserve(uint64_t bytes) {
+    void* view = mmap(nullptr, bytes, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (view == MAP_FAILED) return false;
+    constexpr uint64_t piece = uint64_t{1} << 30;
+    void* held[addressReserve / piece] = {};
+    size_t got = 0;
+    for (; got < std::size(held); ++got)
+        if ((held[got] = mmap(nullptr, piece, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0)) == MAP_FAILED) break;
+    for (size_t index = 0; index < got; ++index) munmap(held[index], piece);
+    munmap(view, bytes);
+    return got == std::size(held);
+}
+// The largest block of addresses that can be reserved now, in GiB, for the statistics.
+uint64_t largestReservableGiB() {
+    uint64_t low = 0, high = 128;
+    while (low < high) {
+        const uint64_t middle = (low + high + 1) / 2;
+        if (reservable(middle << 30)) low = middle; else high = middle - 1;
+    }
+    return low;
 }
 
 // The view of the table: the common table's file, with memory of its own for the window. Its pages of
@@ -247,9 +269,10 @@ uint64_t machSecond() {
 // not entered native code for 100 ms (a parent waiting for its child, an app in the background), and
 // that runs no native code on a worker now (none of the main loop's either: the main loop is here). Its
 // translations are asked for again when its code is next run, and it gets a view again when one is free.
-bool takeView(const Space& asking) {
+// Without a space asking, the view of the process that matters least goes, for the guest's addresses.
+bool takeView(const Space* asking, bool flushing = false) {
     std::lock_guard views(viewsMutex);
-    const int wanted = importanceOf ? importanceOf(*asking.owner) : 0;
+    const int wanted = !asking ? INT_MIN : importanceOf ? importanceOf(*asking->owner) : 0;
     const uint64_t second = machSecond();
     const uint64_t now = mach_absolute_time();
     Space* victim = nullptr;
@@ -273,8 +296,27 @@ bool takeView(const Space& asking) {
     --viewCount;
     ++viewsGivenBack;
     std::lock_guard lock(mutex);
-    ++counters.viewsTaken;
+    if (asking) ++counters.viewsTaken;
+    else if (!flushing) ++counters.viewsForRoom;
     return true;
+}
+
+// When the region is full: the views go back (while one of their processes runs native code, on a later
+// ask), and once none is left no code of the region can be running or be reached, so it starts afresh
+// and is filled again with what is asked for from then on. Not under `mutex`.
+void startAfresh() {
+    while (takeView(nullptr, true)) {}
+    if (viewCount.load()) return;
+    std::lock_guard lock(mutex);
+    if (region.used <= hostPage) return;
+    // The first page holds the function that proved the region (prepare); the rest is written again.
+    if (region.mode == Mode::toggle && mprotect(region.rx + hostPage, region.used - hostPage, PROT_READ | PROT_WRITE) != 0) return;
+    const size_t count = unitCount.load(std::memory_order_relaxed);
+    unitCount.store(0, std::memory_order_release);
+    for (size_t index = 0; index < count; ++index) delete units[index];
+    cache.clear();
+    region.used = hostPage;
+    ++counters.fresh;
 }
 
 bool makeView(Space& space) {
@@ -289,9 +331,9 @@ bool makeView(Space& space) {
         noteView('r', space);
         return false;
     };
-    const auto room = [&] { return viewCount.load() < maxViews() && addressesLeft() >= bytes + addressReserve; };
+    const auto room = [&] { return viewCount.load() < maxViews() && fitsWithReserve(bytes); };
     while (!room())
-        if (!takeView(space)) return refuse();
+        if (!takeView(&space)) return refuse();
     void* mapped = mmap(nullptr, bytes, PROT_NONE, MAP_SHARED, tableInfo.file, 0);
     if (mapped == MAP_FAILED) return refuse();
     auto* view = static_cast<uint8_t*>(mapped);
@@ -430,6 +472,11 @@ std::string prepare() {
 }
 
 bool active() { return region.mode != Mode::none; }
+bool giveBackView() { return active() && takeView(nullptr); }
+bool roomless() {
+    std::lock_guard lock(mutex);
+    return active() && !counters.views && counters.viewsRefused >= 100;
+}
 
 void setTable(const TableInfo& info) { tableInfo = info; }
 
@@ -517,11 +564,17 @@ bool make(GuestSpace& owner, uint64_t pc) {
         if (!translate(unit, words, unitInstructions, translation) && !translate(unit, words, unitInstructions, translation, true))
             return false;
         const uint64_t bytes = translation.code.size() * 4;
-        std::lock_guard lock(mutex);
-        if (unitCount.load(std::memory_order_relaxed) >= maxUnits) { ++counters.full; return false; }
+        std::unique_lock lock(mutex);
         uint8_t* writable = nullptr;
-        uint8_t* code = allocate(bytes, &writable);
-        if (!code) { ++counters.full; return false; }
+        uint8_t* code = unitCount.load(std::memory_order_relaxed) < maxUnits ? allocate(bytes, &writable) : nullptr;
+        if (!code) {
+            ++counters.full;
+            lock.unlock();
+            // Asked for again when the interpreter next gets here, in the region started afresh.
+            space->state[index] |= candidate;
+            startAfresh();
+            return false;
+        }
         std::memcpy(writable, translation.code.data(), bytes);
         if (!seal(code, bytes)) return false;
         auto* made = new Unit;
@@ -674,9 +727,9 @@ std::string statistics() {
         << counters.refusedBy[1] << ", not mapped " << counters.refusedBy[2] << ", no memory " << counters.refusedBy[3] << ", not readable "
         << counters.refusedBy[4] << ", writable " << counters.refusedBy[5] << ", first at 0x" << std::hex << counters.refusedPc << std::dec
         << "; allowed ranges " << allowedCount.load() << "), "
-        << counters.full << " (region full); " << counters.views << " views of the table of "
+        << counters.full << " (region full; started afresh " << counters.fresh << " times); " << counters.views << " views of the table of "
         << ((tableInfo.covered - tableInfo.low) * 2 >> 20) << " MiB of addresses each (" << counters.viewsRefused
-        << " refused, " << counters.viewsTaken << " taken from a process that mattered less; " << viewCount.load() << " now, " << (addressesLeft() >> 20) << " MiB of addresses left), " << counters.viewFaults << " of their pages made readable on a fault, " << counters.invalidated
+        << " refused, " << counters.viewsTaken << " taken from a process that mattered less, " << counters.viewsForRoom << " given back for the guest's addresses; " << viewCount.load() << " now, " << largestReservableGiB() << " GiB of contiguous addresses left), " << counters.viewFaults << " of their pages made readable on a fault, " << counters.invalidated
         << " pieces dropped when their mapping changed; last views (made, refused, taken: adj/asks):";
     for (unsigned i = viewEventCount > 12 ? viewEventCount - 12 : 0; i < viewEventCount; ++i)
         out << " " << viewEvents[i % 12].kind << viewEvents[i % 12].importance << "/" << viewEvents[i % 12].asked;

@@ -33,6 +33,12 @@ inline constexpr uint64_t unitBytes = 8192;  // of guest code: a page of the tab
 // Returns a line for the log: what was done, or why there is no JIT.
 std::string prepare();
 bool active();
+// Whether processes have asked for the JIT and none could have it: each needs a view of the code table,
+// some 10 GiB of contiguous addresses, and a 6 GB iPhone has no such room once Android has started.
+bool roomless();
+// Gives back the view of the process that matters least and runs no native code now, for the guest's
+// processes to have its addresses; false when there is none. On the main loop.
+bool giveBackView();
 
 // What the per-process views are made from: the common table (NativeCode.cpp's registry).
 struct TableInfo {

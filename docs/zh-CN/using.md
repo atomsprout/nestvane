@@ -45,6 +45,19 @@ iPad 上还有 **Tablet layout (experimental)**：打开后 Android 从下次启
 
 Android 自己的设置里 Wi-Fi 和蓝牙显示为关着，蓝牙打不开：Nestvane 里没有这些硬件。Android 照样能上网，走的是 iPhone 的 Wi-Fi 或蜂窝。
 
+## JIT（可选，要调试器）
+
+应用自带的原生代码（游戏、Flutter 和 React Native 应用、浏览器内核）平时比 Android 其他部分慢 70 到 90 倍，因为 iOS 不让应用自己生成代码；但应用启动后有调试器附加过，就可以。More → Settings → Speed → **JIT (needs a debugger)** 用的就是这一点：打开后 Nestvane 在设备上翻译这些代码，跑出接近原生的速度。
+
+- 默认关，下次启动 Nestvane 时生效。打开后 Nestvane 启动时最多等调试器 5 秒，然后照常启动 Android；没有调试器就和以前一样解释执行。这一行显示 **Running** 表示生效了，**No debugger at launch** 表示没等到调试器。
+- 给翻译后的代码留 64 MB，算在占用的内存里。同时最多 6 个 Android 进程用它，前台的优先。
+- 每个用它的进程要在地址空间里有自己的一份 Nestvane 代码表，约 10 GB 连续地址。iPhone 14（6 GB 内存）开机后剩不下这么多，所以在它上面 JIT 能启动、但什么也翻译不了，这一行显示 **No room on this device**。iPad Air（8 GB）上够好几个进程用。
+- iOS 17.0 到 17.3：从 Xcode 启动 Nestvane（或用 lldb 附加），再断开。在 iPhone 14（iOS 17.3.1）上这样能启动 JIT，要翻译的代码也跑得对，但因为上面的原因什么也没翻译。
+- iOS 26 及以后：调试器要多留一会儿，在 Nestvane 请求时把这块区域设成可执行（和 StikDebug 的脚本用的是同一种请求），然后断开。在 iPad Air（iOS 27）上从 Mac 用 `tools/jit-attach.sh` 试过；还没在设备上用 StikDebug 试。
+- iOS 17.4 到 18：设备上的 StikDebug 应该就够，还没试过。
+
+如果某个应用只在打开 JIT 时出问题，关掉它，并告诉我们是哪个应用。
+
 ## root
 
 root 默认关。

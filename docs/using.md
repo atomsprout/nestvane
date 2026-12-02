@@ -54,6 +54,19 @@ On an iPad there is also **Tablet layout (experimental)**: Android then lays its
 
 Android's own Settings show Wi-Fi and Bluetooth as off, and Bluetooth cannot be turned on: there is no such hardware inside Nestvane. Android is online all the same, over the iPhone's Wi-Fi or cellular connection.
 
+## JIT (optional, needs a debugger)
+
+Apps' own native code (games, Flutter and React Native apps, browsers' engines) normally runs 70 to 90 times slower than the rest of Android, because iOS does not let an app make code of its own. It may when a debugger has attached to it since it started. More → Settings → Speed → **JIT (needs a debugger)** uses that: Nestvane then translates such code on the device and it runs at nearly full speed.
+
+- It is off at first and takes effect the next time Nestvane starts. With it on, Nestvane waits up to 5 seconds at the start for a debugger, then starts Android either way; without one it interprets as before. The row shows **Running** when it took effect, or **No debugger at launch**.
+- It sets aside 64 MB for translated code, which counts as memory in use. At most six Android processes use it at a time; the one in front comes first.
+- Each process that uses it needs its own copy of Nestvane's code table in the address space, about 10 GB of contiguous addresses. An iPhone 14 (6 GB of memory) does not have that much left once Android has started, so there the JIT starts but translates nothing, and the row shows **No room on this device**. An iPad Air (8 GB) has room for several.
+- iOS 17.0 to 17.3: start Nestvane from Xcode (or attach lldb to it) and detach again. On an iPhone 14 with iOS 17.3.1 this starts the JIT, and code it would translate runs correctly, but for the reason above nothing is translated.
+- iOS 26 and later: the debugger has to stay attached for a moment and make the region executable when Nestvane asks (the same request as StikDebug's scripts use), then detach. Tried on an iPad Air with iOS 27 from a Mac, with `tools/jit-attach.sh`; not yet with StikDebug on the device itself.
+- iOS 17.4 to 18: StikDebug on the device should be enough, but this has not been tried yet.
+
+If an app misbehaves only with the JIT on, turn it off and tell us which app.
+
 ## Root
 
 Root is off until you turn it on.

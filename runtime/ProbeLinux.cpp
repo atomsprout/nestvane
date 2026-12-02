@@ -8828,6 +8828,8 @@ bool ProbeLinux::futex(Machine& machine) {
 // none, the previous app, then a service in the background, then what can only be heard or noticed,
 // as Android's own low-memory killer goes down the ranks. What is on screen and the system stay.
 bool ProbeLinux::endCachedAppForRoom() {
+    // A view of the code table for the JIT (runtime/Jit.hpp) is only for speed: it goes first.
+    if (jit::giveBackView()) return true;
     for (const int minimum : {900, 700, 500, 200})
         if (endCachedApp(minimum, minimum == 900 ? "to make room for a new process"
                                                  : "to make room for a new process (no cached app is left)")) return true;
