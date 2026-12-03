@@ -2,12 +2,16 @@
 // random encodings of every kind the fast path takes, each run both ways on the same random
 // registers, flags and memory, with base registers that point into memory, near its end, or
 // nowhere. Registers, flags, pc, the retired count, a fault and memory must all come out the same.
+// Each is also run as a row of threaded code (executeFastRun) and compared with the pre-decoded run.
 #include "AArch64.hpp"
 #include "FastPath.hpp"
+#include "GuestSpace.hpp"
 #include "Runtime.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <random>
 #include <vector>
 
@@ -44,14 +48,26 @@ constexpr Template templates[] = {
     {0x9f800400, 0x0f000400, "simd shift immediate"}, {0x9fe08400, 0x0e000400, "simd copy"},
 };
 
-Machine makeMachine(uint32_t word, const std::vector<uint8_t>& code, const std::vector<uint8_t>& data) {
+// With a space, the data is anonymous pages of a guest address space, as an app's memory is on a
+// device: the memory that has windows (MemoryWindows).
+Machine makeMachine(uint32_t word, const std::vector<uint8_t>& code, const std::vector<uint8_t>& data,
+                    const std::shared_ptr<GuestSpace>& space = nullptr) {
     constexpr unsigned execute = 1, write = 2, read = 4;
     std::vector<uint8_t> codeBytes = code;
     std::memcpy(codeBytes.data() + (wordAddress - codeAddress), &word, sizeof(word));
     Image image{wordAddress, {}, {}};
     image.segments.push_back(Segment{codeAddress, DenseBytes(std::move(codeBytes)), read | execute});
-    image.segments.push_back(Segment{dataAddress, DenseBytes(std::vector<uint8_t>(data)), read | write});
-    return Machine(image);
+    if (!space) {
+        image.segments.push_back(Segment{dataAddress, DenseBytes(std::vector<uint8_t>(data)), read | write});
+        return Machine(image);
+    }
+    Machine machine(image);
+    Segment memory{dataAddress, {}, read | write, dataSize, false, {}, 0, true};
+    memory.anonymousPages = AnonymousPages::allocateIn(space, dataAddress, dataSize);
+    if (!memory.anonymousPages) { std::printf("FAIL: no guest memory\n"); std::exit(1); }
+    machine.insertSegment(std::move(memory));
+    if (!machine.write(dataAddress, {data.data(), data.size()})) { std::printf("FAIL: guest memory not writable\n"); std::exit(1); }
+    return machine;
 }
 
 } // namespace
@@ -61,6 +77,7 @@ int main(int argc, char** argv) {
     std::mt19937_64 random(20261124);
     std::vector<uint8_t> code(codeSize), data(dataSize);
     unsigned tested = 0, failures = 0;
+    const auto space = std::make_shared<GuestSpace>();
     for (const auto& form : templates) {
         unsigned decoded = 0, formFailures = 0;
         for (unsigned round = 0; round < rounds && formFailures < 5; ++round) {
@@ -113,6 +130,24 @@ int main(int argc, char** argv) {
             const auto* a = interpreted.read(dataAddress, dataSize, 4);
             const auto* b = pre.read(dataAddress, dataSize, 4);
             const bool sameMemory = a && b && std::memcmp(a, b, dataSize) == 0;
+            // The same instruction as a row of threaded code of its own (executeFastRun), against the above.
+            auto row = makeMachine(word, code, data, space);
+            row.cpu = state;
+            MemoryWindows windows;
+            const uint64_t ran = executeFastRun(row, windows, wordAddress, wordAddress + 4, reinterpret_cast<const uint8_t*>(&word), 1);
+            // And once more from the same state with the memory windows the first run left: the handlers
+            // that read and write through a window directly.
+            bool again = row.write(dataAddress, {data.data(), data.size()});
+            row.cpu = state;
+            again = again && executeFastRun(row, windows, wordAddress, wordAddress + 4, reinterpret_cast<const uint8_t*>(&word), 1) == 1;
+            const auto* c = row.read(dataAddress, dataSize, 4);
+            if (!again || ran != 1 || !(row.cpu == pre.cpu) || !b || !c || std::memcmp(b, c, dataSize) != 0) {
+                ++formFailures;
+                std::printf("FAIL %s %08x: threaded differs from one by one (ran %llu, pc %llx / %llx, retired %llu / %llu, stop %d / %d)\n",
+                            form.name, word, (unsigned long long)ran, (unsigned long long)row.cpu.pc, (unsigned long long)pre.cpu.pc,
+                            (unsigned long long)row.cpu.retired, (unsigned long long)pre.cpu.retired, int(row.cpu.stop), int(pre.cpu.stop));
+                continue;
+            }
             if (interpreted.cpu == pre.cpu && sameMemory) continue;
             ++formFailures;
             std::printf("FAIL %s %08x:%s\n", form.name, word, sameMemory ? "" : " memory differs");

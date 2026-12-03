@@ -9764,8 +9764,11 @@ void ProbeLinux::wakePollers(const EventState* changedEvent, bool binderOnly, co
     pollersToWake.clear();
     // NESTVANE_WAKE_REPORT=1: who wakes how many, by the caller's address (for atos), in the report.
     static const bool wakeReport = std::getenv("NESTVANE_WAKE_REPORT");
-    // NESTVANE_WAKE_ALL=1: as before, threads that have named what they wait for are woken all the same.
-    static const bool wakeAll = std::getenv("NESTVANE_WAKE_ALL");
+    // NESTVANE_WAKE_NAMED=1: a wake-up that names what changed passes by the threads that have named
+    // other things they wait for. Off unless asked for: with it system_suspend aborted (Scudo, invalid
+    // chunk state when deallocating) in 3 of 10 runs of the app regression on an iPad Air, and in none of
+    // 5 without; why is not known (results/G0.md, 2026-12-03).
+    static const bool wakeAll = !std::getenv("NESTVANE_WAKE_NAMED");
     const size_t wakeSlot = wakeReport ? (reinterpret_cast<uintptr_t>(__builtin_return_address(0)) >> 2) % wakeCallers.size() : 0;
     for (const WaitField* field : waitIndex.pollers) {
         const uint64_t tid = field->tid;

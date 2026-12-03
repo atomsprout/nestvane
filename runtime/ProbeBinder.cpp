@@ -2,6 +2,10 @@
 
 #include <algorithm>
 #include <cstring>
+#include <string>
+#include <functional>
+#include <cstdlib>
+#include <cstdio>
 
 namespace nestvane {
 namespace {
@@ -89,6 +93,18 @@ ProbeLinux::BinderConnection::~BinderConnection() {
         for (const auto& node : buffer.localReferences) changeReference(node, -1, 0);
 }
 
+// NESTVANE_BINDER_REFS=<part of a process's security context>: the reference commands for that process's
+// objects in the log, as they are queued, handed to a thread and acknowledged.
+static void noteBinderReference(const std::function<void(const std::string&)>& log, const std::string& context, const char* what,
+                                uint64_t owner, uint64_t tid, uint32_t command, uint64_t object, uint64_t strong, uint64_t weak) {
+    static const char* const wanted = std::getenv("NESTVANE_BINDER_REFS");
+    if (!wanted || !log || context.find(wanted) == std::string::npos) return;
+    char line[200];
+    std::snprintf(line, sizeof line, "Nestvane: binder ref %s owner %llu thread %llu command %x object %llx strong %lld weak %lld", what,
+                  (unsigned long long)owner, (unsigned long long)tid, command & 0xff, (unsigned long long)object, (long long)strong, (long long)weak);
+    log(line);
+}
+
 void ProbeLinux::refreshBinderReferences() {
     BinderReferenceChanges changes;
     changes.swap(*binderReferenceChanges);
@@ -103,6 +119,9 @@ void ProbeLinux::refreshBinderReferences() {
             packet.reference = {node->object.value, node->object.cookie};
             owner->incoming.push_back(packet);
             queued = true;
+            if (const auto process = processes.find(owner->owner); process != processes.end())
+                noteBinderReference(androidLogObserver, process->second->context, "queued", owner->owner, 0, command, node->object.value,
+                                    int64_t(node->strong), int64_t(node->weak));
         };
         const bool strong = node->strong != 0;
         const bool weak = strong || node->weak != 0;
@@ -280,6 +299,8 @@ uint64_t ProbeLinux::binderCommand(Machine& machine, const Descriptor& fd, uint3
             if (node == connection.localNodes.end() || node->second->object.cookie != pointerCookie[1])
                 return invalid;
             auto& pending = command == 0x40106308 ? node->second->pendingWeak : node->second->pendingStrong;
+            noteBinderReference(androidLogObserver, current->process->context, pending ? "acknowledged" : "acknowledged again",
+                                processId(), currentTid, command, pointerCookie[0], int64_t(node->second->strong), int64_t(node->second->weak));
             if (pending) {
                 pending = false;
                 binderReferenceChanges->insert(node->second);
@@ -644,6 +665,8 @@ uint64_t ProbeLinux::binderCommand(Machine& machine, const Descriptor& fd, uint3
         node->ownerStrong = node->pendingStrong = true;
         notices.push_back(weak);
         notices.push_back(strong);
+        noteBinderReference(androidLogObserver, current->process->context, "new", processId(), currentTid, brAcquire, pointer,
+                            int64_t(node->strong), int64_t(node->weak));
     }
     connection.localNodes.merge(newNodes);
     transaction.target = targetPointer;
@@ -812,8 +835,10 @@ uint64_t ProbeLinux::binderWriteRead(Machine& machine, const Descriptor& fd) {
     auto* packet = response.data() + prefix;
     std::memcpy(packet, &next.command, sizeof(uint32_t));
     if (next.command == brIncrefs || next.command == brAcquire || next.command == brRelease ||
-        next.command == brDecrefs || next.command == brDeadBinder || next.command == brClearDeath)
+        next.command == brDecrefs || next.command == brDeadBinder || next.command == brClearDeath) {
         std::memcpy(packet + sizeof(uint32_t), next.reference.data(), size);
+        noteBinderReference(androidLogObserver, current->process->context, "handed", processId(), currentTid, next.command, next.reference[0], 0, 0);
+    }
     else if (size >= sizeof(BinderTransaction))
         std::memcpy(packet + sizeof(uint32_t), &next.transaction, sizeof(BinderTransaction));
     if (size > sizeof(BinderTransaction))
