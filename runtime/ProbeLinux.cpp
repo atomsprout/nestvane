@@ -9308,7 +9308,7 @@ bool ProbeLinux::offloadNative(Machine& machine) {
     // A held app does not get a core of its own either: on workers it took them from Android's start.
     if (heldApp(*current) && appsHeldNow()) return false;
     const uint64_t ticket = nextNativeTicket++;
-    if (!native::offload(machine, ticket)) return false;
+    if (!native::offload(machine, ticket, quickCallsNow())) return false;
     current->nativeTicket = ticket;
     nativeTickets[ticket] = currentTid;
     current->wait = Wait::native;
@@ -11053,6 +11053,60 @@ uint64_t ProbeLinux::installSeccomp(Machine& machine, uint64_t address) {
     }
     current->seccomp = std::make_shared<SeccompFilter>(SeccompFilter{std::move(program), previous, length});
     return 0;
+}
+
+native::Quick ProbeLinux::quickCallsNow() {
+    // NESTVANE_NO_QUICK_CALLS=1 leaves every call to the main loop, for comparison.
+    static const bool allowed = !std::getenv("NESTVANE_NO_QUICK_CALLS");
+    if (!allowed) return {};
+    native::setRealtimeOffset(realtimeOffset.count());
+    const auto& process = *current->process;
+    native::Quick quick{(1u << native::quickNumbers.size()) - 1,
+                        {processId(), currentTid, process.userIds[0], process.userIds[1], process.groupIds[0], process.groupIds[1]}};
+    const auto& head = current->seccomp;
+    if (!head) return quick;
+    if (head->allowsQuick < 0) {
+        // Each filter is run for each call with no arguments. One that looks at anything but the call's
+        // number and the architecture might decide by the arguments: then the call stays with the
+        // main loop, which runs the filters for every call.
+        constexpr uint32_t allow = 0x7fff0000;
+        int32_t mask = 0;
+        for (size_t which = 0; which < native::quickNumbers.size(); ++which) {
+            bool allows = true;
+            for (auto filter = head; filter && allows; filter = filter->previous) {
+                const std::array<uint32_t, 2> data{native::quickNumbers[which], 0xc00000b7};
+                uint32_t accumulator = 0, index = 0;
+                std::array<uint32_t, 16> scratch{};
+                bool returned = false;
+                for (size_t pc = 0; pc < filter->program.size() && allows && !returned; ++pc) {
+                    const auto& [code, yes, no, value] = filter->program[pc];
+                    switch (code) {
+                        case 0x06: allows = value == allow; returned = true; break;
+                        case 0x20: if (value >= 8) allows = false; else accumulator = data[value / 4]; break;
+                        case 0x05: pc += value; break;
+                        case 0x15: pc += accumulator == value ? yes : no; break;
+                        case 0x25: pc += accumulator > value ? yes : no; break;
+                        case 0x35: pc += accumulator >= value ? yes : no; break;
+                        case 0x45: pc += (accumulator & value) ? yes : no; break;
+                        case 0x00: accumulator = value; break;
+                        case 0x01: index = value; break;
+                        case 0x07: index = accumulator; break;
+                        case 0x87: accumulator = index; break;
+                        case 0x60: accumulator = scratch[value & 15]; break;
+                        case 0x02: scratch[value & 15] = accumulator; break;
+                        case 0x54: accumulator &= value; break;
+                        case 0x74: accumulator >>= value; break;
+                        default: allows = false; break;  // anything a filter seldom has: not decided here
+                    }
+                }
+                if (!returned) allows = false;
+            }
+            if (allows) mask |= 1 << which;
+        }
+        head->allowsQuick = mask;
+    }
+    quick.calls &= uint32_t(head->allowsQuick);
+    return quick;
 }
 
 bool ProbeLinux::enforceSeccomp(Machine& machine) {

@@ -366,6 +366,9 @@ struct Running {
     uint64_t preemptedPc = 0;
     int signal = 0;
     int faultAccess = 0;
+    // Quick calls (NativeCode.hpp): whether this run may make them, and the memory they write to.
+    Quick quick;
+    const GuestSpace* space = nullptr;
 };
 Running mainRunning;
 thread_local Running* self = nullptr;
@@ -382,6 +385,7 @@ struct Counters {
     uint64_t interpreterOffloads = 0, workerInterpreted = 0;
     std::atomic<uint64_t> workerEnds[8] = {};
     std::atomic<uint64_t> workerReentered{0};
+    std::atomic<uint64_t> quickCalls{0};
     std::atomic<uint64_t> workerReturned{0};  // returns from native code into the interpreted code, without a fault  // runs of native code on a worker that went back into the interpreted code  // how runs of the interpreter on a worker ended: by native reason, 0 in the interpreter
     // What the faults that native code could not get past were: at a guest address in the first
     // 64 KiB (null pointers, ART's implicit checks), across from one run of chunks into another that
@@ -979,13 +983,61 @@ bool loadOnWorker(const CPU& cpu, const GuestSpace& space, NativeContext& contex
     return loadContext(cpu, space, cpu.sp & 0x00ff'ffff'ffff'ffffULL, context);
 }
 
+std::atomic<int64_t> realtimeOffset{0};
+
+// A system call that needs nothing of the kernel layer's state is made here, on the thread the guest
+// code runs on, and the code goes on: clock_gettime for the clocks that are the host's (Android has no
+// vDSO here, so every reading of the time is a call: 1.28 million of them in the 75 s of an app
+// opening). The context is as the svc left it: the guest's registers, and as pc the host code after
+// the call. False when the call is another, or the memory for the answer is not plainly writable:
+// then it is left to the main loop as before.
+bool quickCall(Running& running) {
+    auto& context = running.context;
+    const uint64_t number = context.x[8];
+    for (size_t which = 1; which < quickNumbers.size(); ++which) {
+        if (number != quickNumbers[which]) continue;
+        if (!(running.quick.calls >> which & 1)) return false;
+        context.x[0] = running.quick.ids[which - 1];
+        counters.quickCalls.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    if (number != 113 || !(running.quick.calls & 1) || !running.space) return false;
+    const uint64_t clock = context.x[0];
+    const bool realtime = clock == 0 || clock == 5 || clock == 8;
+    if (!realtime && clock != 1 && clock != 4 && clock != 6 && clock != 7 && clock != 9) return false;
+    const auto& space = *running.space;
+    const uint64_t address = context.x[1] & 0x00ff'ffff'ffff'ffffULL;
+    constexpr unsigned size = 16;
+    if (address >= GuestSpace::size || size > GuestSpace::page - (address & (GuestSpace::page - 1)) || !space.mapped(address) ||
+        !(space.protection(address) & GuestSpace::write) || !space.backed(address) || space.shared(address))
+        return false;
+    int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (realtime) {
+        const int64_t offset = realtimeOffset.load(std::memory_order_relaxed);
+        now += std::min(offset, INT64_MAX - now);
+    }
+    const int64_t time[2] = {now / 1'000'000'000, now % 1'000'000'000};
+    std::memcpy(space.host(address), time, sizeof(time));
+    context.x[0] = 0;
+    counters.quickCalls.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
 // Runs the context on this host thread until guest code leaves, and tells how it left.
 Result enter(Running& running) {
     const uint64_t entered = mach_absolute_time();
-    running.since.store(entered, std::memory_order_relaxed);
-    running.active.store(true, std::memory_order_relaxed);
-    const int reason = nestvane_native_enter(&running.context);
-    running.active.store(false, std::memory_order_relaxed);
+    int reason = 0;
+    for (;;) {
+        // The time the run began stays that of the first entry: the turn is one, however many quick
+        // calls are made in it.
+        running.since.store(entered, std::memory_order_relaxed);
+        running.active.store(true, std::memory_order_relaxed);
+        reason = nestvane_native_enter(&running.context);
+        running.active.store(false, std::memory_order_relaxed);
+        if (reason != leftBySyscall || !running.quick.calls || running.recall.load(std::memory_order_relaxed) ||
+            mach_absolute_time() - entered >= running.slice || !quickCall(running))
+            break;
+    }
     running.since.store(0, std::memory_order_relaxed);
     Result result;
     result.reason = reason;
@@ -1243,9 +1295,13 @@ Exit settle(Machine& machine, const Result& result) {
     return Exit::lost;
 }
 
-Exit run(Machine& machine) {
+void setRealtimeOffset(int64_t nanoseconds) { realtimeOffset.store(nanoseconds, std::memory_order_relaxed); }
+
+Exit run(Machine& machine, const Quick& quick) {
     prepareThread(mainRunning, sliceNanoseconds);
     if (!load(machine, mainRunning.context)) return Exit::interpret;
+    mainRunning.quick = quick;
+    mainRunning.space = machine.space.get();
     const Result result = enter(mainRunning);
     store(mainRunning.context, machine.cpu);
     return settle(machine, result);
@@ -1476,7 +1532,7 @@ uint64_t eagerSpinNanoseconds() {
 }
 unsigned outstanding() { return pool.outstanding.load(std::memory_order_relaxed); }
 
-bool offload(Machine& machine, uint64_t ticket) {
+bool offload(Machine& machine, uint64_t ticket, const Quick& quick) {
     if (pool.outstanding.load(std::memory_order_relaxed) == pool.workers.size()) return false;
     std::lock_guard lock(pool.mutex);
     for (auto& worker : pool.workers) {
@@ -1484,6 +1540,8 @@ bool offload(Machine& machine, uint64_t ticket) {
         if (!load(machine, worker->running.context)) return false;
         worker->ticket = ticket;
         worker->space = machine.space;
+        worker->running.quick = quick;
+        worker->running.space = machine.space.get();
         worker->state = Worker::State::assigned;
         pool.outstanding.fetch_add(1, std::memory_order_relaxed);
         ++counters.offloads;
@@ -1507,6 +1565,7 @@ bool offloadInterpreter(Machine& machine, uint64_t ticket, const SpaceCode& code
     for (auto& worker : pool.workers) {
         if (worker->state != Worker::State::idle) continue;
         worker->interpreting = true;
+        worker->running.quick = {};
         worker->cpu = machine.cpu;
         worker->cpu.output.clear();
         worker->code = code;
@@ -1621,6 +1680,7 @@ std::string statistics() {
             << counters.workerEnds[leftByPreemption] << ", a trap elsewhere " << counters.workerEnds[leftByTrap]
             << ", stray " << counters.workerEnds[leftByStray] << ", not entered natively " << counters.workerEnds[7]
             << "; went back into the interpreted code after a fault " << counters.workerReentered.load(std::memory_order_relaxed)
+            << "; system calls made beside the main loop " << counters.quickCalls.load(std::memory_order_relaxed)
             << ", by returning " << counters.workerReturned.load(std::memory_order_relaxed) << '\n';
     }
     out << jit::statistics();

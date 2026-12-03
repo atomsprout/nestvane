@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -82,7 +83,18 @@ enum class Exit {
 };
 // Runs the machine's current thread natively from cpu.pc, which is in translated code that is mapped
 // in machine.space. Returns with the registers in machine.cpu and pc at a guest instruction.
-Exit run(Machine& machine);
+// System calls that need nothing of the kernel layer's state beyond what is given here are made on the
+// thread the guest code runs on, and the run goes on: clock_gettime for the host's clocks, getpid,
+// gettid, getuid, geteuid, getgid, getegid. `calls` has a bit for each the thread may make so (its
+// seccomp filters allow it whatever the arguments), in the order of quickNumbers.
+inline constexpr std::array<uint16_t, 7> quickNumbers{113, 172, 178, 174, 175, 176, 177};
+struct Quick {
+    uint32_t calls = 0;
+    uint64_t ids[6] = {}; // the answers of the six calls after clock_gettime, in that order
+};
+Exit run(Machine& machine, const Quick& quick = {});
+// What the guest's CLOCK_REALTIME is ahead of the host's steady clock, for those calls.
+void setRealtimeOffset(int64_t nanoseconds);
 // How native code left, for a run on another host thread whose registers the main loop takes back later.
 struct Result {
     int reason = 0, signal = 0;
@@ -139,7 +151,7 @@ unsigned eagerWorkers();
 uint64_t eagerSpinNanoseconds();
 // Hands the machine's current thread to a free worker, which runs it natively from cpu.pc. False if
 // there is none, or the instruction at pc is not entered natively. `ticket` names the run.
-bool offload(Machine& machine, uint64_t ticket);
+bool offload(Machine& machine, uint64_t ticket, const Quick& quick = {});
 // Whether a worker runs native code of the space now (the JIT may not take its view of the table away).
 bool runningOnWorker(const GuestSpace& space);
 // Hands the machine's current thread to a free worker that interprets it there (FastPath.hpp,

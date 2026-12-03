@@ -175,6 +175,13 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
         for (size_t index = 0; index < top.size(); ++index)
             out << " " << order[index] << ":" << duration_cast<milliseconds>(syscallCost[order[index]].first).count() << "ms/"
                 << syscallCost[order[index]].second;
+        // And the commonest (one call in eight is counted and timed): what is worth doing without the main loop.
+        std::partial_sort(order.begin(), order.begin() + 16, order.end(),
+                          [&](size_t a, size_t b) { return syscallCost[a].second > syscallCost[b].second; });
+        out << "; commonest calls:";
+        for (size_t index = 0; index < 16; ++index)
+            out << " " << order[index] << ":" << syscallCost[order[index]].second << "/"
+                << duration_cast<milliseconds>(syscallCost[order[index]].first).count() << "ms";
         out << '\n';
         return out.str();
     };
@@ -546,7 +553,7 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
                 };
                 const bool call = !taken && native::eagerWorkers() && atCall();
                 if (!taken && !call && linux.offloadNative(machine)) continue;
-                const auto left = taken ? native::settle(machine, *taken) : call || atCall() ? native::Exit::syscall : native::run(machine);
+                const auto left = taken ? native::settle(machine, *taken) : call || atCall() ? native::Exit::syscall : native::run(machine, linux.quickCallsNow());
                 afterNative = true;
                 if (left == native::Exit::fault && !(++nativeFaults & 0xffff)) {
                     // A sample of what native code could not do itself, for finding memory it cannot reach.

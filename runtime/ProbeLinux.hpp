@@ -127,6 +127,8 @@ struct ProbeLinux {
     std::optional<native::Result> takeNativeResult();
     // The current thread's native code ran until its turn was over.
     void noteNativeTurnUsed() { current->cpuBound = true; }
+    // Whether the current thread's native code may make quick calls itself (NativeCode.hpp, run).
+    native::Quick quickCallsNow();
     uint64_t nativeOffloads = 0;
     // A thread's turn, in interpreted instructions. A turn of native code is one time slice and counts as this many.
     uint64_t sliceLength = 4096;
@@ -410,6 +412,9 @@ private:
         std::vector<Instruction> program;
         std::shared_ptr<const SeccompFilter> previous;
         size_t pathLength;
+        // Which of native::quickNumbers this filter and those before it allow whatever the arguments, a
+        // bit for each: -1 not looked at yet (quickCallsNow).
+        mutable int32_t allowsQuick = -1;
     };
     struct Thread {
         CPU saved;
