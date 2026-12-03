@@ -424,11 +424,9 @@ int missingPageAccess(const ucontext_t* user) {
 }
 
 void onSignal(int number, siginfo_t* info, void* raw) {
-    // A worker interpreting (interpretInSpace) touched memory that another thread unmapped meanwhile:
-    // the run ends before that instruction.
-    if (number == SIGSEGV || number == SIGBUS) {
-        if (auto* jump = static_cast<sigjmp_buf*>(interpreterFaultJump())) siglongjmp(*jump, 1);
-    }
+    // A worker interpreting (interpretInSpace) touched memory its page does not allow, or that another
+    // thread unmapped meanwhile: the run ends before that instruction, once this has returned.
+    if ((number == SIGSEGV || number == SIGBUS) && interpreterFaultRedirect(raw)) return;
     auto* user = static_cast<ucontext_t*>(raw);
     auto& state = user->uc_mcontext->__ss;
     Running* const mine = self;

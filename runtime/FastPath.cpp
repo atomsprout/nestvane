@@ -3,6 +3,8 @@
 #include "GuestSpace.hpp"
 
 #include <csetjmp>
+#include <csignal>
+#include <sys/ucontext.h>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -933,6 +935,17 @@ struct SpaceMemory {
         if ((access & GuestSpace::write) && space.shared(address)) return nullptr;
         return space.host(address);
     }
+    // Host memory of an access within one page of a megabyte that has any, with nothing else asked:
+    // the host's pages have the guest's protection (none where nothing is mapped, read-only where the
+    // memory is shared with another process: GuestSpace::applyProtection), as the translated code
+    // beside this relies on, and an access they refuse is a host fault, which ends the run before
+    // the instruction. For the handlers that do nothing else before the access.
+    uint8_t* direct(uint64_t address, unsigned size) const {
+        address &= 0x00ff'ffff'ffff'ffffULL;
+        if (address >= GuestSpace::size || size > GuestSpace::page - (address & (GuestSpace::page - 1))) return nullptr;
+        if (!space.backed(address)) return nullptr;
+        return space.host(address);
+    }
     bool load(uint64_t address, unsigned size, uint64_t& value) {
         const auto* bytes = at(address, size, GuestSpace::read);
         if (!bytes) return !(failed = true);
@@ -1122,8 +1135,9 @@ __attribute__((preserve_none)) void threadedAccess(const ThreadedOp* op, CPU* cp
     if constexpr (std::is_same_v<Memory, MachineMemory>) {
         at = windowIfFresh(memory->machine, *memory->windows, address, size, !isLoad);
     } else {
-        at = memory->at(address, size, isLoad ? GuestSpace::read : GuestSpace::write);
-        // Another thread may take the memory away meanwhile: the host fault is reported here.
+        at = memory->direct(address, size);
+        // The page may not allow the access, or another thread may take the memory away meanwhile:
+        // the host fault is reported here.
         cpu->pc = op->pc;
         run->last = op;
     }
@@ -1209,7 +1223,7 @@ __attribute__((preserve_none)) void threadedPair(const ThreadedOp* op, CPU* cpu,
             [[clang::musttail]] return threadedStep<MachineMemory, FastInstruction::loadStorePair, bits, 255, true, registers>(op, cpu, raw, run);
         }
     } else {
-        at = memory->at(writeback == 1 ? base : moved, size * 2, isLoad ? GuestSpace::read : GuestSpace::write);
+        at = memory->direct(writeback == 1 ? base : moved, size * 2);
         cpu->pc = op->pc;
         run->last = op;
         if (!at) [[unlikely]] {
@@ -1662,7 +1676,17 @@ struct CachedWord {
 
 } // namespace
 
-void* interpreterFaultJump() { return faultJump; }
+namespace {
+[[noreturn]] void faultLanding(sigjmp_buf* jump) { siglongjmp(*jump, 1); }
+} // namespace
+
+bool interpreterFaultRedirect(void* context) {
+    if (!faultJump) return false;
+    auto* const user = static_cast<ucontext_t*>(context);
+    user->uc_mcontext->__ss.__x[0] = reinterpret_cast<uint64_t>(faultJump);
+    user->uc_mcontext->__ss.__pc = reinterpret_cast<uint64_t>(&faultLanding);
+    return true;
+}
 
 std::string interpreterStops() {
     static constexpr const char* names[] = {"left the code", "not decoded", "memory", "pair", "budget or stop", "host fault"};

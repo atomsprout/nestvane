@@ -96,8 +96,12 @@ struct SpaceCode {
 // memory unmapped meanwhile by another thread ends the run before the instruction it happened in.
 uint64_t interpretInSpace(CPU& cpu, const GuestSpace& space, const SpaceCode& code, uint64_t budget,
                           const std::atomic<bool>& stop);
-// The jump a fault signal on a thread that runs interpretInSpace takes, or null. For the signal handler.
-void* interpreterFaultJump();
+// For the handler of a fault signal (SIGSEGV, SIGBUS), with its third argument: when the thread is in
+// interpretInSpace, makes the thread go on, once the handler has returned, at the place that ends
+// the run before the instruction the fault happened in, and returns true. The handler has to return:
+// jumping out of it would leave the thread with its signals blocked and on the handler's stack for
+// good, and the next fault on it would never be handled.
+bool interpreterFaultRedirect(void* context);
 // Why runs of interpretInSpace ended, for the statistics: counts by reason and the commonest words
 // that were not decoded instructions.
 std::string interpreterStops();

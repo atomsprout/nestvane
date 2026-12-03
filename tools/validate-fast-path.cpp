@@ -8,7 +8,12 @@
 #include "GuestSpace.hpp"
 #include "Runtime.hpp"
 
+#include <atomic>
+#include <csignal>
+#include <pthread.h>
+#include <unistd.h>
 #include <array>
+#include <string>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -243,6 +248,61 @@ int main(int argc, char** argv) {
         std::printf("%-20s %5u run, %u failures\n", "programs in rows", programs, programFailures);
         tested += programs;
         failures += programFailures;
+    }
+    // On a worker's terms (interpretInSpace), memory the page does not allow: the access is a host
+    // fault, the run ends before that instruction with nothing of it done, and the thread can take
+    // the next fault too (the handler returns; it does not jump out).
+    {
+        unsigned faultFailures = 0;
+        struct sigaction action{};
+        action.sa_sigaction = [](int, siginfo_t*, void* context) {
+            if (!interpreterFaultRedirect(context)) _exit(3);
+        };
+        action.sa_flags = SA_SIGINFO;
+        sigfillset(&action.sa_mask);
+        sigaction(SIGSEGV, &action, nullptr);
+        sigaction(SIGBUS, &action, nullptr);
+        GuestSpace memory;
+        constexpr uint64_t guest = 0x4000'0000, codeAt = 0x7000'0000;
+        if (!memory.mapAnonymous(guest, GuestSpace::page, GuestSpace::read | GuestSpace::write, true)) {
+            std::printf("FAIL: no guest address space\n");
+            return 1;
+        }
+        // add x3, x3, #1; str x1, [x0]; add x3, x3, #1; ldp x4, x5, [x0]; add x3, x3, #1; ldr x2, [x0, #8]; add x3, x3, #1
+        const std::array<uint32_t, 7> words{0x91000463, 0xf9000001, 0x91000463, 0xa9401404, 0x91000463, 0xf9400402, 0x91000463};
+        const SpaceCode spaceCode{codeAt, codeAt + words.size() * 4, reinterpret_cast<const uint8_t*>(words.data())};
+        std::atomic<bool> stop{false};
+        const auto expect = [&](const char* what, bool ok) {
+            if (ok) return;
+            ++faultFailures;
+            std::printf("FAIL worker fault: %s\n", what);
+        };
+        for (unsigned round = 0; round < 3; ++round) {
+            CPU worker;
+            worker.pc = codeAt;
+            worker.x[0] = guest;
+            worker.x[1] = 0x1234 + round;
+            worker.x[4] = worker.x[5] = 77;
+            memory.protect(guest, GuestSpace::page, GuestSpace::read);
+            uint64_t ran = interpretInSpace(worker, memory, spaceCode, 100, stop);
+            expect("a store to a page that is read-only ends the run before it", ran == 1 && worker.pc == codeAt + 4 && worker.x[3] == 1);
+            memory.protect(guest, GuestSpace::page, 0);
+            ran = interpretInSpace(worker, memory, spaceCode, 100, stop);
+            expect("and again, on the same thread, for a page with no access", ran == 0 && worker.pc == codeAt + 4);
+            memory.protect(guest, GuestSpace::page, GuestSpace::write);
+            // (the host gives reading with writing; the pair then loads what the store wrote)
+            memory.protect(guest, GuestSpace::page, GuestSpace::read | GuestSpace::write);
+            ran = interpretInSpace(worker, memory, spaceCode, 100, stop);
+            expect("with the page allowed it runs to the end", ran == 6 && worker.pc == codeAt + 28 && worker.x[3] == 4 &&
+                                                                  worker.x[4] == 0x1234 + round && worker.x[2] == worker.x[5]);
+            sigset_t now;
+            pthread_sigmask(SIG_SETMASK, nullptr, &now);
+            expect("no signal is left blocked", !sigismember(&now, SIGSEGV) && !sigismember(&now, SIGBUS) && !sigismember(&now, SIGUSR1));
+        }
+        expect("each of the six was a host fault", interpreterStops().find("host fault 6,") != std::string::npos);
+        std::printf("%-20s %5u run, %u failures\n", "worker faults", 3u, faultFailures);
+        tested += 3;
+        failures += faultFailures;
     }
     std::printf("fast path: %u instructions compared, %u failures\n", tested, failures);
     return failures ? 1 : 0;
