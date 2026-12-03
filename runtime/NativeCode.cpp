@@ -2,6 +2,8 @@
 #include "FastPath.hpp"
 
 #include <csetjmp>
+#include <dirent.h>
+#include <dlfcn.h>
 #include <cstdio>
 #include <memory>
 
@@ -108,8 +110,60 @@ struct Loaded {
     }
 };
 
+// Translations of files that are not in Android's image, such as the libraries of an app the user
+// installs, made after Nestvane was installed (tools/translate-extra.py) and signed with the same
+// developer identity: iOS loads such a library from the data container like one in the app
+// (results/G0.md, "3.0 调研的验证 1"). They are dynamic libraries in Library/Translations, or in
+// NESTVANE_TRANSLATIONS; each lists its modules as nestvane_extra_modules[nestvane_extra_module_count].
+// NESTVANE_NO_TRANSLATIONS=1 leaves them out.
+struct ExtraLibrary {
+    std::string name;
+    const Module* modules;
+    int count;
+};
+
+std::vector<ExtraLibrary> loadExtraLibraries() {
+    std::vector<ExtraLibrary> result;
+    if (std::getenv("NESTVANE_NO_TRANSLATIONS")) return result;
+    const char* chosen = std::getenv("NESTVANE_TRANSLATIONS");
+    const std::string directory = chosen ? chosen : std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/Library/Translations";
+    std::vector<std::string> names;
+    if (DIR* listing = opendir(directory.c_str())) {
+        while (const dirent* entry = readdir(listing)) {
+            const std::string_view name = entry->d_name;
+            if (name.size() > 6 && name.substr(name.size() - 6) == ".dylib") names.emplace_back(name);
+        }
+        closedir(listing);
+    }
+    std::sort(names.begin(), names.end());
+    for (const auto& name : names) {
+        const auto path = directory + "/" + name;
+        const auto started = std::chrono::steady_clock::now();
+        void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!handle) {
+            std::fprintf(stderr, "[native] translations %s not loaded: %s\n", name.c_str(), dlerror());
+            continue;
+        }
+        const auto* modules = static_cast<const Module*>(dlsym(handle, "nestvane_extra_modules"));
+        const auto* count = static_cast<const int*>(dlsym(handle, "nestvane_extra_module_count"));
+        if (!modules || !count || *count <= 0) {
+            std::fprintf(stderr, "[native] translations %s list no modules\n", name.c_str());
+            continue;
+        }
+        std::fprintf(stderr, "[native] translations %s opened in %.1f ms\n", name.c_str(),
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+        result.push_back({name, modules, *count});
+    }
+    return result;
+}
+
+// The host code of the libraries above, [from, to) each: read in the signal handler, so a fixed array.
+uint64_t extraCode[16][2];
+size_t extraCodeCount = 0;
+std::vector<std::pair<const Module*, int>> extraModules;  // the modules of each library in use
+
 struct Registry {
-    std::vector<Loaded> modules;                      // ordered by host code address
+    std::vector<Loaded> modules;                     // ordered by host code address
     std::unordered_map<uint64_t, std::vector<size_t>> byKey;   // the translations of one file content, by address
     std::unordered_map<const Module*, size_t> byModule;
     std::unordered_set<uint64_t> traps;                        // host code of the entry traps in use
@@ -139,18 +193,61 @@ Registry& registry() {
         // `high` is where the prelinked modules end; WebView's library is translated for an address of
         // its own above the addresses for code without a translation (webViewBase), and `top` takes it in.
         uint64_t low = UINT64_MAX, high = 0, top = 0;
-        for (int index = 0; index < nestvane_native_module_count; ++index) {
-            const auto& module = nestvane_native_modules[index];
+        const auto add = [&](const Module& module) {
             result.modules.push_back({&module, reinterpret_cast<const uint16_t*>(module.info[3]),
                                       reinterpret_cast<const uint32_t*>(module.info[4]),
                                       (module.info[1] - module.info[0]) / 4, module.info[5], module.info[6],
                                       module.info[7], module.info[8], reinterpret_cast<const uint32_t*>(module.info[9])});
+        };
+        for (int index = 0; index < nestvane_native_module_count; ++index) {
+            const auto& module = nestvane_native_modules[index];
+            add(module);
             low = std::min(low, module.info[0]);
             if (module.info[0] >= webViewBase && module.info[1] <= webViewBase + webViewSize)
                 top = std::max(top, module.info[1]);
             else
                 high = std::max(high, module.info[1]);
         }
+        // The code of the frameworks lies in one stretch of host addresses: what faults there is guest code.
+        std::sort(result.modules.begin(), result.modules.end(),
+                  [](const Loaded& a, const Loaded& b) { return a.codeStart < b.codeStart; });
+        result.codeStart = result.modules.front().codeStart;
+        result.codeEnd = result.modules.back().stubsBegin;
+        // Translations made after the app was installed go above the prelinked modules and below the
+        // signal return page, each library's in a stretch of host addresses of its own.
+        std::vector<std::pair<uint64_t, uint64_t>> extraGuest;
+        for (const auto& library : loadExtraLibraries()) {
+            const bool fits = std::all_of(library.modules, library.modules + library.count, [&](const Module& module) {
+                return module.info[0] >= high && module.info[1] <= foreignLow - 0x10000 &&
+                       std::none_of(extraGuest.begin(), extraGuest.end(), [&](const auto& span) {
+                           return module.info[0] < span.second && span.first < module.info[1];
+                       });
+            });
+            if (!fits || extraCodeCount == std::size(extraCode)) {
+                std::fprintf(stderr, "[native] translations %s: guest addresses taken or out of range, not used\n", library.name.c_str());
+                continue;
+            }
+            uint64_t from = UINT64_MAX, to = 0;
+            for (int index = 0; index < library.count; ++index) {
+                const auto& module = library.modules[index];
+                add(module);
+                extraGuest.emplace_back(module.info[0], module.info[1]);
+                from = std::min(from, module.info[5]);
+                to = std::max(to, module.info[7]);
+            }
+            extraModules.emplace_back(library.modules, library.count);
+            extraCode[extraCodeCount][0] = from;
+            extraCode[extraCodeCount][1] = to;
+            ++extraCodeCount;
+            std::fprintf(stderr, "[native] translations %s: %d modules\n", library.name.c_str(), library.count);
+            if (std::getenv("NESTVANE_NATIVE_TRACE"))
+                for (int index = 0; index < library.count; ++index)
+                    std::fprintf(stderr, "[native]   %s key %016llx size %llu at 0x%llx\n", library.modules[index].name,
+                                 static_cast<unsigned long long>(library.modules[index].key),
+                                 static_cast<unsigned long long>(library.modules[index].size),
+                                 static_cast<unsigned long long>(library.modules[index].base));
+        }
+        for (const auto& [from, to] : extraGuest) high = std::max(high, to);
         std::sort(result.modules.begin(), result.modules.end(),
                   [](const Loaded& a, const Loaded& b) { return a.codeStart < b.codeStart; });
         for (size_t index = 0; index < result.modules.size(); ++index) {
@@ -213,13 +310,19 @@ Registry& registry() {
         } else {
             result.signalPage = 0;
         }
-        result.codeStart = result.modules.front().codeStart;
-        result.codeEnd = result.modules.back().stubsBegin;
         jit::setTable({result.tableFile, result.low, result.covered, result.made.get(), result.pages, result.table, result.signalPage});
         jit::setRunning(&runningOnWorker);
         return result;
     }();
     return instance;
+}
+
+// Whether a host address is in translated code: of the frameworks, or of a library of extra translations.
+bool inTranslated(const Registry& all, uint64_t pc) {
+    if (pc >= all.codeStart && pc < all.codeEnd) return true;
+    for (size_t index = 0; index < extraCodeCount; ++index)
+        if (pc >= extraCode[index][0] && pc < extraCode[index][1]) return true;
+    return false;
 }
 
 Loaded* loadedFor(uint64_t hostPc) {
@@ -321,7 +424,7 @@ void onSignal(int number, siginfo_t* info, void* raw) {
     const bool ours = mine && mine->active.load(std::memory_order_relaxed);
     const uint64_t pc = state.__pc;
     const auto& all = registry();
-    const bool inCode = (pc >= all.codeStart && pc < all.codeEnd) || jit::inCode(pc);
+    const bool inCode = inTranslated(all, pc) || jit::inCode(pc);
     int reason = leftByFault;
     if (number == preemptionSignal) {
         // Only between two guest instructions is everything the guest can see in its registers.
@@ -495,6 +598,13 @@ uint64_t contentKey(std::span<const uint8_t> file) {
     uint64_t value = 0xcbf29ce484222325ULL;
     for (const uint8_t byte : file.first(std::min<size_t>(file.size(), 16384))) value = (value ^ byte) * 0x100000001b3ULL;
     return (value ^ file.size()) * 0x100000001b3ULL;
+}
+
+bool isExtra(const Module& module) {
+    registry();
+    return std::any_of(extraModules.begin(), extraModules.end(), [&](const auto& library) {
+        return &module >= library.first && &module < library.first + library.second;
+    });
 }
 
 const Module* moduleFor(std::span<const uint8_t> file, unsigned copy) {
@@ -947,7 +1057,7 @@ Exit settle(Machine& machine, const Result& result) {
         machine.fault(cpu.pc, cpu.pc);
         return Exit::lost;
     }
-    if (((result.faultPc >= all.codeStart && result.faultPc < all.codeEnd) || jit::inCode(result.faultPc)) &&
+    if ((inTranslated(all, result.faultPc) || jit::inCode(result.faultPc)) &&
         guestCode(result.faultPc, guestPc, atStart)) {
         cpu.pc = guestPc;
         lastFault = result.faultAddress;
@@ -1153,7 +1263,7 @@ bool readsReturnAddress(uint64_t pc) {
 // the instruction that looked it up.
 bool intoInterpreted(const Result& result, const SpaceCode& code, uint64_t& guestPc) {
     const auto& all = registry();
-    if (result.faultPc < all.codeStart || result.faultPc >= all.codeEnd) return false;
+    if (!inTranslated(all, result.faultPc)) return false;
     const uint64_t tableStart = reinterpret_cast<uint64_t>(all.table);
     if (result.faultAddress < tableStart) return false;
     const uint64_t target = all.low + (result.faultAddress - tableStart) / 2;

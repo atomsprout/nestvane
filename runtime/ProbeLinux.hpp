@@ -933,6 +933,8 @@ private:
     std::map<std::pair<uint64_t, std::string>, std::vector<WholeFileLock>> wholeFileLocks;
     uint64_t stat(Machine& machine, uint64_t address, const Descriptor& fd, bool extended = false) const;
     void notePrelink(Machine& machine, const Descriptor& fd, uint64_t status);
+    static std::span<const uint8_t> translatableBytes(const Descriptor& fd);
+    static const native::Module* translationFor(const Descriptor& fd, std::span<const uint8_t> bytes, unsigned copy = 0);
     // Page-aligned copies of read-only files whose bytes are not page-aligned where they are kept.
     std::map<const uint8_t*, std::span<const uint8_t>> alignedFiles;
     uint64_t statx(Machine& machine) const;

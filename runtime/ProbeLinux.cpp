@@ -1466,8 +1466,20 @@ bool ProbeLinux::exportExt4Mount(ProbeLinux& reader, std::string_view path) cons
 
 // Tells the dynamic linker where a translated file belongs, once per process and file: a record of
 // the file's device and inode, as fstat has just reported them at `status`, and the address.
+// The bytes of a file to look for a translation of. A file the guest can write (anything under /data,
+// such as an app's own libraries) has only translations made for it after the app was installed
+// (native::isExtra), found by its bytes as they are now.
+std::span<const uint8_t> ProbeLinux::translatableBytes(const Descriptor& fd) {
+    if (!fd.temporary) return fd.contents();
+    return std::span<const uint8_t>(fd.temporary->storage->pages).first(fd.temporary->storage->size);
+}
+const native::Module* ProbeLinux::translationFor(const Descriptor& fd, std::span<const uint8_t> bytes, unsigned copy) {
+    const auto* module = native::moduleFor(bytes, copy);
+    return module && (!fd.temporary || native::isExtra(*module)) ? module : nullptr;
+}
+
 void ProbeLinux::notePrelink(Machine& machine, const Descriptor& fd, uint64_t status) {
-    if (fd.node != Node::regular || fd.temporary) return;
+    if (fd.node != Node::regular && !(fd.node == Node::temporary && fd.temporary)) return;
     std::array<uint64_t, 3> record{};
     if (!machine.readInto(status, {reinterpret_cast<uint8_t*>(record.data()), 16})) return;
     const std::pair<uint64_t, uint64_t> identity{record[0], record[1]};
@@ -1475,10 +1487,16 @@ void ProbeLinux::notePrelink(Machine& machine, const Descriptor& fd, uint64_t st
     auto& prelink = machine.space->prelink;
     // Only an ELF file can have a translation. Every file that is opened comes by here, and the
     // bytes of a file in a mounted image may first have to be put together from its extents.
-    const auto head = fd.ext4File ? fd.ext4File->head(4) : fd.bytes.first(std::min<size_t>(4, fd.bytes.size()));
+    const auto whole = fd.temporary ? translatableBytes(fd) : std::span<const uint8_t>{};
+    const auto head = fd.ext4File ? fd.ext4File->head(4) : fd.temporary ? whole.first(std::min<size_t>(4, whole.size()))
+                                                                        : fd.bytes.first(std::min<size_t>(4, fd.bytes.size()));
     const bool elf = head.size() == 4 && !std::memcmp(head.data(), "\x7f" "ELF", 4);
-    const auto contents = elf ? fd.contents() : std::span<const uint8_t>{};
-    const auto* first = elf ? native::moduleFor(contents) : nullptr;
+    const auto contents = elf ? translatableBytes(fd) : std::span<const uint8_t>{};
+    const auto* first = elf ? translationFor(fd, contents) : nullptr;
+    if (static const char* traced = std::getenv("NESTVANE_NATIVE_TRACE"); traced && elf && fd.path.find(traced) != std::string::npos)
+        std::fprintf(stderr, "[native] fstat of %s: %zu bytes, key %016llx, writable %d, translation %s\n", fd.path.c_str(), contents.size(),
+                     static_cast<unsigned long long>(native::contentKey(contents)), bool(fd.temporary),
+                     first ? "found" : native::moduleFor(contents) ? "only of the image" : "none");
     const auto known = std::find(prelink.files.begin(), prelink.files.end(), identity);
     if (known != prelink.files.end()) {
         // The numbers are in the table already. If they were another file's when they went in, the
@@ -1493,7 +1511,8 @@ void ProbeLinux::notePrelink(Machine& machine, const Descriptor& fd, uint64_t st
     // The same bytes may be several files, and each needs a translation of its own in one process.
     const native::Module* module = nullptr;
     for (unsigned copy = 0; (module = native::moduleFor(contents, copy)); ++copy)
-        if (std::find(prelink.used.begin(), prelink.used.end(), module->base) == prelink.used.end()) break;
+        if (std::find(prelink.used.begin(), prelink.used.end(), module->base) == prelink.used.end() &&
+            (!fd.temporary || native::isExtra(*module))) break;
     if (!module) {
         if (static const bool report = std::getenv("NESTVANE_NATIVE_TRACE"); report)
             std::fprintf(stderr, "[native] no translation left for %s (device %llu inode %llu) in pid %llu\n", fd.path.c_str(),
@@ -6555,17 +6574,17 @@ uint64_t ProbeLinux::map(Machine& machine) {
     if (!anon && (x[2] & 4) && machine.space && native::enabled()) {
         // Code of a translated file, mapped where it was translated for, runs natively from now on.
         const auto& fd = descriptors().find(uint32_t(x[4]))->second;
-        if (const auto* module = fd.temporary ? nullptr : native::mappedCode(fd.contents(), start, x[5]);
-            module && native::activate(*module)) {
+        if (const auto* module = native::mappedCode(translatableBytes(fd), start, x[5]);
+            module && (!fd.temporary || native::isExtra(*module)) && native::activate(*module)) {
             machine.space->addCode(module->info[0], module->info[1]);
             // Linker namespaces can load one file more than once. The next load of this file goes to
             // another translation of the same bytes, if there is one that the process does not use.
             auto& prelink = machine.space->prelink;
             const auto record = std::find(prelink.addresses.begin(), prelink.addresses.end(), module->base);
             if (record != prelink.addresses.end()) {
-                const auto contents = fd.contents();
+                const auto contents = translatableBytes(fd);
                 const native::Module* next = nullptr;
-                for (unsigned copy = 0; (next = native::moduleFor(contents, copy)); ++copy)
+                for (unsigned copy = 0; (next = translationFor(fd, contents, copy)); ++copy)
                     if (std::find(prelink.used.begin(), prelink.used.end(), next->base) == prelink.used.end()) break;
                 if (next && machine.store64(prelink.table + (record - prelink.addresses.begin()) * 24 + 16, next->base)) {
                     *record = next->base;
@@ -6654,7 +6673,11 @@ uint64_t ProbeLinux::map(Machine& machine) {
                 const auto* known = fd.temporary ? nullptr : native::moduleFor(fd.contents());
                 std::fprintf(stderr, "[native] interpreted code: %s at 0x%llx offset 0x%llx (%s) in pid %llu %s, %zu prelinked\n", fd.path.c_str(),
                              static_cast<unsigned long long>(start), static_cast<unsigned long long>(x[5]),
-                             known ? "translated for another address" : "no translation",
+                             known ? "translated for another address" : ("no translation, key " + [&] {
+                                 char text[40];
+                                 std::snprintf(text, sizeof text, "%016llx size %zu", static_cast<unsigned long long>(native::contentKey(translatableBytes(fd))), translatableBytes(fd).size());
+                                 return std::string(text);
+                             }()).c_str(),
                              static_cast<unsigned long long>(processId()), current->process->executable.c_str(),
                              machine.space->prelink.files.size());
             }
