@@ -286,6 +286,18 @@ Termux 挪到 1.28（用户 2026-11-30 定）；为它做的几处通用修复�
 - [ ] Alook 浏览器 11.8（应用宝，2026-12-01 试）：能打开、画出首页，加载网页时退出。它自带 Chromium（UC 的内核），V8 预留不到代码区：`V8 process OOM (Failed to reserve virtual memory for CodeRange)`（iPhone 14）。先看它要多大、要不要在某个范围里、`mmap` 为什么不给；和微信的库放不下可能是同一层的问题。微信读书 10.2.2 同一天试过：能打开但用不了，书架一直加载、点了没反应（界面多是 React Native，自带的 Hermes 被解释执行，79 秒 CPU），属于“应用自带的原生库只能解释执行”那一项（先量 2.0）
 - [ ] 需要用户同意后重新下载：微信和上面几个应用的安装包（2026-11-28 清理时删了）。iPad Air 里还装着 Signal、抖音、今日头条（2026-11-29 看到的），这三个可以直接在 iPad 上试，不用下载
 
+## 速度：按 2026-12-03 的剖析定的顺序（版本号待定）
+
+调研和验证见 [results/research-3.0.md](results/research-3.0.md)，数字见 `results/G0.md` 的“剖析”和“验证 4”。打开微信读书时，整个 Android 只跑在一个宿主线程上；这个线程约 40% 在 ARM64 解释器里，大头是翻译代码碰到带标签的堆指针就出错。
+
+- [x] chmod 认 CAP_FOWNER，装应用时能写下 verify 结果（微信读书主界面 8.0 → 3–4 秒）。已提交（be95cef），没发版，随下一版走
+- [x] mmap 忽略超出客体地址范围的提示，Hermes（React Native）不再因 ENOMEM 崩溃。已提交（be95cef），随下一版走
+- [ ] 翻译代码去掉地址高字节（bionic 的 0xb4 标签）：`rewrite.py` 换基址时多一条 `and`，重新翻译系统镜像。验收：内置采样（`NESTVANE_INIT_SAMPLE_CODE=1`）里“no guest memory”从每 75 秒 241 万降到接近 0；微信读书打开和切标签变快；开机不慢于基线 5%
+- [ ] 修后再剖析一次（xctrace 用 `--launch -- com.atomsprout.nestvane` 启动才录得到），决定下一步
+- [ ] 内核层多线程：先写设计（哪些状态要锁、按进程还是按系统调用分），再动手。验收：打开应用时不止一个核在跑，点按等待明显变短
+- [ ] 测完把 iPad 上微信读书的标签开关恢复（`cmd activity compat reset NATIVE_HEAP_POINTER_TAGGING com.tencent.weread`），并删掉 iPad 上 Nestvane 的 `Library/Translations/weread-oat.dylib`（已无用，308 MB）
+- 暂缓：提前编译、翻译装上的应用（实测没有变快）
+
 ## 2.1 打不开的应用逐个查（约 1 周）
 
 104 个里还有 16 个打不开。做法和 1.13 一样：每个先找到停在哪，能通用修的修；只对某一个应用有效的特殊处理不做。
