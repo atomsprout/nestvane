@@ -2540,6 +2540,7 @@ bool ProbeLinux::eventCall(Machine& machine) {
     constexpr uint64_t capWakeAlarm = 1ULL << 35;
     constexpr uint32_t epollIn = 1, epollOut = 4, epollError = 8, epollHangup = 16, epollNormalRead = 0x40;
     constexpr uint32_t epollReadHangup = 0x2000, epollWakeup = 0x20000000, epollEdge = 0x80000000;
+    constexpr uint32_t epollNormalWrite = 0x100, epollExclusive = 0x10000000, epollOneShot = 0x40000000;
     constexpr auto unixReadEdge = epollIn | epollNormalRead | epollReadHangup | epollError | epollHangup |
         epollWakeup | epollEdge;
     auto& x = machine.cpu.x;
@@ -2693,8 +2694,14 @@ bool ProbeLinux::eventCall(Machine& machine) {
             const bool edgeSupported = target->second.node == Node::event || target->second.pipe ||
                 (socket && socket->family == 1 && !(mask & ~unixReadEdge)) ||
                 (socket && (socket->family == 2 || socket->family == 10) && (socket->type == 1 || socket->inetDatagram()));
-            const auto supported = 0x2000205fU | (edgeSupported ? epollEdge : 0);
-            if (mask & ~supported) return false;
+            // Out-of-band data (0x80, 0x200) may be asked for and never comes; EPOLLEXCLUSIVE only says
+            // how many waiters to wake, and waking all of them is allowed.
+            const auto supported = 0x2000205fU | 0x80 | 0x200 | epollNormalWrite | epollExclusive | epollOneShot |
+                (edgeSupported ? epollEdge : 0);
+            if (mask & ~supported) {
+                std::fprintf(stderr, "[epoll] epoll_ctl with events 0x%x: 0x%x not handled\n", mask, mask & ~supported);
+                return false;
+            }
             watches.insert_or_assign(fd, Watch{mask, event[1], target->second.event, target->second.socket,
                                               target->second.node == Node::event, target->second.binder, target->second.graphics,
                                               target->second.pipe, target->second.pipeEnd, target->second.node == Node::pipeRead,
@@ -2714,8 +2721,10 @@ bool ProbeLinux::eventCall(Machine& machine) {
             std::vector<std::array<uint64_t, 2>> ready;
             std::vector<std::shared_ptr<EventState>> readNotifications;
             std::vector<std::pair<Watch*, PollNotifications>> readyEdges;
+            std::vector<Watch*> oneShots;
             bool watchesHostEvents = false, watchesListener = false;
             for (auto& [fd, watch] : descriptor->second.event->watches) {
+                if (watch.spent) continue;
                 const auto state = watch.source.lock();
                 const auto endpoint = watch.socket.lock();
                 watchesListener |= endpoint && endpoint->listening && (watch.mask & epollIn);
@@ -2773,7 +2782,7 @@ bool ProbeLinux::eventCall(Machine& machine) {
                 const bool mountsChanged = state && state->mountNamespace &&
                     state->observedMountGeneration != state->mountNamespace->generation;
                 const auto readEvents = readable ? epollIn | (endpoint && endpoint->family == 1 ? epollNormalRead : 0) : 0;
-                const auto taskEvents = readEvents | (mountsChanged ? 2U : 0) | (writable ? epollOut : 0) |
+                const auto taskEvents = readEvents | (mountsChanged ? 2U : 0) | (writable ? epollOut | epollNormalWrite : 0) |
                     (receiveEnded ? epollReadHangup : 0);
                 const auto errors = (hungUp ? epollHangup : 0) | (socketError ? epollError : 0);
                 uint64_t mask = (taskEvents & watch.mask) | errors |
@@ -2790,6 +2799,7 @@ bool ProbeLinux::eventCall(Machine& machine) {
                 if (mask) {
                     if (pipeEdge && pipe) watch.pipeWritesSeen = pipe->writes;
                     ready.push_back({mask, watch.data});
+                    if (watch.mask & epollOneShot) oneShots.push_back(&watch);
                     if (notifications) readyEdges.emplace_back(&watch, *notifications);
                     if (mask & 2) readNotifications.push_back(state);
                     if (ready.size() == x[2]) break;
@@ -2833,6 +2843,7 @@ bool ProbeLinux::eventCall(Machine& machine) {
             const auto bytes = std::span(reinterpret_cast<const uint8_t*>(ready.data()), ready.size() * sizeof(ready[0]));
             if (!machine.write(x[1], bytes)) { x[0] = uint64_t(-14); break; }
             for (const auto& [watch, notifications] : readyEdges) watch->deliveredNotifications = notifications;
+            for (Watch* const watch : oneShots) watch->spent = true;
             for (const auto& state : readNotifications) state->observedMountGeneration = state->mountNamespace->generation;
             x[0] = ready.size();
             break;

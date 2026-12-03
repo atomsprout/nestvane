@@ -790,6 +790,8 @@ private:
         // reported again once it was drained (a read or write that would block) or stopped being ready.
         uint32_t hostEdgeReported = 0;
         PollNotifications hostEdgeDrains{};
+        // EPOLLONESHOT: reported once, then nothing until epoll_ctl sets the watch again.
+        bool spent = false;
     };
     struct EventState {
         struct Timer {
