@@ -1,6 +1,7 @@
 #include "NativeCode.hpp"
 #include "FastPath.hpp"
 
+#include <sys/sysctl.h>
 #include <csetjmp>
 #include <dirent.h>
 #include <dlfcn.h>
@@ -1266,6 +1267,8 @@ struct Worker {
     bool interpreting = false;
     CPU cpu;
     SpaceCode code;
+    std::atomic<bool> posted{false}; // a run has been assigned: what a worker that spins looks at
+    std::atomic<bool> looking{false}; // it spins now and needs no waking
 };
 
 struct Pool {
@@ -1322,9 +1325,21 @@ void work(Worker* worker) {
     // A worker has a core to itself, so its turn is long: it ends for the main loop's sake.
     prepareThread(worker->running, 20 * sliceNanoseconds);
     for (;;) {
+        // With eager handoff the next run mostly comes within microseconds of the last: looking for it
+        // for a while costs less than the system's sleep and wake.
+        if (eagerWorkers()) {
+            worker->looking.store(true, std::memory_order_release);
+            for (uint64_t until = mach_absolute_time() + machTime(eagerSpinNanoseconds());
+                 !worker->posted.load(std::memory_order_acquire) && mach_absolute_time() < until;)
+                for (int pause = 0; pause < 32; ++pause) __asm__ volatile("yield");
+            // Cleared before the lock is taken: whoever assigns under the lock and still sees it set has
+            // assigned before this thread looks at its state there, and need not wake it.
+            worker->looking.store(false, std::memory_order_release);
+        }
         {
             std::unique_lock lock(pool.mutex);
             pool.assigned.wait(lock, [&] { return worker->state == Worker::State::assigned; });
+            worker->posted.store(false, std::memory_order_relaxed);
         }
         Result result;
         if (worker->interpreting) {
@@ -1437,6 +1452,28 @@ void startWorkers(unsigned count) {
 }
 
 unsigned workers() { return unsigned(pool.workers.size()); }
+static std::atomic<bool> eagerActive{false};
+void setEagerActive(bool active) { eagerActive.store(active, std::memory_order_relaxed); }
+unsigned eagerWorkers() {
+    static const unsigned eager = [] {
+        const char* mode = std::getenv("NESTVANE_EAGER_WORKERS");
+        // Unasked, only with four fast cores or more, as an iPad Air has, where it was measured to help. With
+        // the two of an iPhone 14 the workers are mostly on the slow cores, and what was measured there
+        // scattered too much to say (Wikipedia shown in 0.9 to 6 s either way).
+        int fastCores = 0;
+        size_t size = sizeof(fastCores);
+        if (sysctlbyname("hw.perflevel0.physicalcpu", &fastCores, &size, nullptr, 0) != 0) fastCores = 0;
+        return pool.workers.empty() ? 0u : mode ? unsigned(std::atoi(mode)) : fastCores >= 4 ? 3u : 0u;
+    }();
+    return eagerActive.load(std::memory_order_relaxed) ? eager : 0;
+}
+uint64_t eagerSpinNanoseconds() {
+    static const uint64_t spin = [] {
+        const char* text = std::getenv("NESTVANE_EAGER_SPIN");
+        return uint64_t(text ? std::atoi(text) : 100) * 1000;
+    }();
+    return spin;
+}
 unsigned outstanding() { return pool.outstanding.load(std::memory_order_relaxed); }
 
 bool offload(Machine& machine, uint64_t ticket) {
@@ -1450,7 +1487,8 @@ bool offload(Machine& machine, uint64_t ticket) {
         worker->state = Worker::State::assigned;
         pool.outstanding.fetch_add(1, std::memory_order_relaxed);
         ++counters.offloads;
-        pool.assigned.notify_all();
+        worker->posted.store(true, std::memory_order_release);
+        if (!worker->looking.load(std::memory_order_acquire)) pool.assigned.notify_all();
         return true;
     }
     return false;
@@ -1478,7 +1516,8 @@ bool offloadInterpreter(Machine& machine, uint64_t ticket, const SpaceCode& code
         worker->state = Worker::State::assigned;
         pool.outstanding.fetch_add(1, std::memory_order_relaxed);
         ++counters.interpreterOffloads;
-        pool.assigned.notify_all();
+        worker->posted.store(true, std::memory_order_release);
+        if (!worker->looking.load(std::memory_order_acquire)) pool.assigned.notify_all();
         return true;
     }
     return false;

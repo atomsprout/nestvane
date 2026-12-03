@@ -474,6 +474,7 @@ ProbeLinux::ProbeLinux(uint64_t pid, uint64_t uid, uint64_t memoryLimit)
       // ART reserves large sparse address ranges per process. Only touched blocks need host mappings.
       anonymousBudget(std::make_shared<AnonymousBudget>(AnonymousBudget{0, 0, 32 * memoryLimit, memoryLimit})),
       current(&threads[pid]), currentTid(pid), nextTid(pid + 1) {
+    current->wait.bind(waitIndex, pid, current);
     current->process = std::make_shared<Process>();
     current->process->id = pid;
     nativeMemory = pageSize == GuestSpace::page && (std::getenv("NESTVANE_NATIVE_MEMORY") || native::enabled());
@@ -6611,8 +6612,13 @@ uint64_t ProbeLinux::map(Machine& machine) {
     static const bool eagerAnonymous = std::getenv("NESTVANE_TEST_EAGER_ANON");
     const bool backedAnonymous = anon && !sparse && !lazy && sharing == 2 && machine.space && !eagerAnonymous;
     const auto copiedLength = backedLength - imageLength;
-    if (!sparse && !lazy && copiedLength && (copiedLength > memoryLimit / 2 ||
-        !allowsBacking(machine, start, end, copiedLength, memoryLimit))) return noMemory;
+    // A file's own pages mapped copy-on-write are no copy, and half the memory limit is no bound for
+    // them: WeChat maps the 286 MB of its base.apk so, and up to 2.0 was refused (ENOMEM, 4 to 13 times
+    // in a start; it went on without).
+    const bool mapsOwnPages = ownPages && copiedLength == backedLength && !lazy && !backedAnonymous;
+    const bool tooLargeToCopy = copiedLength > memoryLimit / 2;
+    if (!sparse && !lazy && copiedLength && ((tooLargeToCopy && !mapsOwnPages) ||
+        (!mapsOwnPages && !allowsBacking(machine, start, end, copiedLength, memoryLimit)))) return noMemory;
     const auto flags = guestFlags(x[2]);
     Segment segment{start + imageLength, {}, flags, sparse || lazy ? length : 0,
                     false, {}, 0, anon, !anon && sharing == 1, false, !anon};
@@ -6642,6 +6648,8 @@ uint64_t ProbeLinux::map(Machine& machine) {
                 segment.reservedSize = backedLength;
             }
         }
+        // Not mapped after all: what is too large to copy is refused, as it was.
+        if (!segment.anonymousPages && tooLargeToCopy) return noMemory;
     }
     if (!lazy && !segment.anonymousPages && !sparse && copiedLength) {
         if (snapshotFile && snapshotFile->privateMappingOffset == x[5] &&
@@ -7249,6 +7257,10 @@ bool ProbeLinux::switchThread(Machine& machine, std::chrono::steady_clock::time_
     const auto refreshHold = [&] {
         holdApps = appsHeld.load(std::memory_order_relaxed) && now < appsHeldUntil;
         if (!holdApps && appsHeld.load(std::memory_order_relaxed)) appsHeld = false;
+        if (static bool eagerSet = false; !eagerSet && !holdApps) {
+            eagerSet = true;
+            native::setEagerActive(true);
+        }
     };
     refreshHold();
     const auto held = [&](const Thread& thread) { return holdApps && heldApp(thread); };
@@ -7344,12 +7356,34 @@ bool ProbeLinux::switchThread(Machine& machine, std::chrono::steady_clock::time_
             }
             runnable = true;
         }
+        // The index against the threads themselves, now and then: a difference would leave a thread
+        // never run or never woken, so it is said and put right.
+        static uint64_t scans = 0;
+        if (!(++scans & 1023)) {
+            size_t open = 0, pollers = 0;
+            for (const auto& [tid, thread] : threads) {
+                open += thread.wait == Wait::none;
+                pollers += thread.wait == Wait::poll;
+            }
+            if (open != waitIndex.open.size() || pollers != waitIndex.pollers.size()) {
+                if (androidLogObserver)
+                    androidLogObserver("Nestvane: the index of waiting threads was wrong (" + std::to_string(waitIndex.open.size()) + "/" +
+                                       std::to_string(open) + " open, " + std::to_string(waitIndex.pollers.size()) + "/" +
+                                       std::to_string(pollers) + " in poll); rebuilt");
+                waitIndex.open.clear();
+                waitIndex.pollers.clear();
+                for (auto& [tid, thread] : threads) waitIndex.add(thread.wait, thread.wait);
+            }
+        }
     };
     const auto pickNext = [&]() -> bool {
-        auto next = threads.upper_bound(currentTid);
-        for (size_t tested = 0; tested < threads.size(); ++tested) {
-            if (next == threads.end()) next = threads.begin();
-            if (next->second.wait != Wait::none || next->second.nextSliceAfter || held(next->second)) { ++next; continue; }
+        // The threads that can run, from the one after this one round: the index has them by number.
+        const auto& open = waitIndex.open;
+        size_t at = std::upper_bound(open.begin(), open.end(), currentTid, [](uint64_t value, const auto& entry) { return value < entry.first; }) - open.begin();
+        for (size_t tested = 0; tested < open.size(); ++tested, ++at) {
+            if (at >= open.size()) at = 0;
+            if (open[at].second->nextSliceAfter || held(*open[at].second)) continue;
+            const auto next = threads.find(open[at].first);
             if (next->first != currentTid) {
                 ++threadSwitches;
                 accountGuestCpu();
@@ -7383,7 +7417,22 @@ bool ProbeLinux::switchThread(Machine& machine, std::chrono::steady_clock::time_
     // Looking at every thread's timers costs more than the switch itself once there are hundreds of
     // threads, and a boot switches threads hundreds of thousands of times. Timers are looked at every
     // 200 microseconds, and in between the next thread that can run is taken as it is.
-    if (now - lastTimerScan < microseconds(200) && pickNext()) return true;
+    if (now - lastTimerScan < microseconds(200)) {
+        if (pickNext()) return true;
+        // With eager handoff the threads are on workers and come back within microseconds, each for
+        // its system call: the main loop looks out for them here, without going through the timers.
+        if (native::eagerWorkers() && native::outstanding()) {
+            const auto until = lastTimerScan + microseconds(200);
+            uint64_t ended = 0;
+            while ((now = steady_clock::now()) < until) {
+                if (native::finished(ended)) {
+                    collectNative(machine);
+                    if (pickNext()) return true;
+                }
+                for (int pause = 0; pause < 8; ++pause) __asm__ volatile("yield");
+            }
+        }
+    }
     lastTimerScan = now;
     updateTimers();
     // Without a timer to wait for, there is still the end of a run on a worker.
@@ -7395,7 +7444,14 @@ bool ProbeLinux::switchThread(Machine& machine, std::chrono::steady_clock::time_
         if (stop.stop_possible()) wake = std::min(wake, now + milliseconds(100));
         if (native::outstanding()) wake = std::min(wake, now + milliseconds(20));
         uint64_t ended = 0;
-        if (wake - now < microseconds(150)) {
+        if (native::eagerWorkers() && native::outstanding()) {
+            // A run on a worker mostly ends within microseconds, at its system call.
+            const auto until = std::min(wake, now + nanoseconds(native::eagerSpinNanoseconds()));
+            while (!native::finished(ended) && steady_clock::now() < until)
+                for (int pause = 0; pause < 32; ++pause) __asm__ volatile("yield");
+            if (!native::finished(ended)) native::waitFinished(wake);
+            serviceGraphicsDma();
+        } else if (wake - now < microseconds(150)) {
             // Too short for the system's timers to be worth it: the wait is for another host thread.
             while (steady_clock::now() < wake && !native::finished(ended)) std::this_thread::yield();
             serviceGraphicsDma();
@@ -7472,7 +7528,8 @@ bool ProbeLinux::cloneThread(Machine& machine) {
     child.ioPriority = current->ioPriority;
     child.nice = current->nice;
     child.name = current->name;
-    threads.emplace(nextTid, std::move(child));
+    const auto added = threads.emplace(nextTid, std::move(child)).first;
+    added->second.wait.bind(waitIndex, nextTid, &added->second);
     x[0] = nextTid++;
     sliceEnd = cpu.retired; // Give the new runnable task a turn.
     return true;
@@ -7800,6 +7857,7 @@ bool ProbeLinux::forkProcess(Machine& machine) {
     machine.space = std::move(parentSpace);
     if (!wrote) { x[0] = uint64_t(-14); return true; }
     const auto task = threads.emplace(nextTid, std::move(child)).first;
+    task->second.wait.bind(waitIndex, nextTid, &task->second);
     processes.emplace(nextTid, task->second.process.get());
     x[0] = nextTid++;
     sliceEnd = cpu.retired;
@@ -9239,7 +9297,13 @@ bool ProbeLinux::appsHeldNow() const {
 }
 
 bool ProbeLinux::offloadNative(Machine& machine) {
-    if (!current->cpuBound || !native::workers() || !current->pendingSignals.empty() ||
+    // Eagerly (NativeCode.hpp): with mode 2 only while another thread could run too, so that a thread
+    // alone, as in a call from one process to another and back, keeps to the main loop.
+    const unsigned eager = native::eagerWorkers();
+    // Mode 3: also while a thread is on a worker, which waits for this loop at its next system call for
+    // as long as this loop runs guest code itself.
+    if (!(current->cpuBound || eager == 1 || (eager >= 2 && waitIndex.open.size() > 1) || (eager == 3 && native::outstanding())) ||
+        !native::workers() || !current->pendingSignals.empty() ||
         !current->process->pendingSignals.empty()) return false;
     // A held app does not get a core of its own either: on workers it took them from Android's start.
     if (heldApp(*current) && appsHeldNow()) return false;
@@ -9679,8 +9743,11 @@ bool ProbeLinux::readInotify(Machine& machine, const Descriptor& fd) {
 
 void ProbeLinux::wakePollers(const EventState* changedEvent, bool binderOnly, const SocketState* readableSocket,
                              const std::array<uint64_t, 2>* onlyProcesses) {
-    for (auto& [tid, thread] : threads) {
-        if (thread.wait != Wait::poll) continue;
+    pollersToWake.clear();
+    for (const WaitField* field : waitIndex.pollers) {
+        const uint64_t tid = field->tid;
+        Thread* const waiting = field->thread;
+        auto& thread = *waiting;
         if (onlyProcesses && thread.process->id != (*onlyProcesses)[0] && thread.process->id != (*onlyProcesses)[1]) continue;
         if (readableSocket) {
             const auto poller = thread.waitingEpoll.lock();
@@ -9713,8 +9780,10 @@ void ProbeLinux::wakePollers(const EventState* changedEvent, bool binderOnly, co
             if (fd != files.end() && fd->second.binder == binder &&
                 !binderReadable(*binder, thread.process->id, tid)) continue;
         }
-        thread.wait = Wait::none;
+        pollersToWake.push_back(waiting);
     }
+    // Afterwards: a thread that stops waiting leaves the list gone through above.
+    for (auto* thread : pollersToWake) thread->wait = Wait::none;
 }
 
 bool ProbeLinux::poll(Machine& machine) {

@@ -349,6 +349,55 @@ private:
     };
     // `native`: the thread's native code runs on a worker, and its registers here are out of date.
     enum class Wait { none, poll, recordLock, futex, futexPi, signal, sleep, exited, suspended, signalSuspend, native };
+    struct Thread;
+    // The threads that can run and the threads that wait in poll, each in the order of their numbers:
+    // what the scheduler and a wake-up look through. Up to 2.0 both went through every thread, most of
+    // them waiting for something else: 3 s of the main loop's 44 while an app opened (2026-12-03).
+    class WaitField;
+    struct WaitIndex {
+        // Those that can run, by number: the scheduler goes round them in that order. There are few.
+        using List = std::vector<std::pair<uint64_t, Thread*>>;
+        List open;
+        // Those in poll, hundreds, in no order (a wake-up looks at all of them): each knows its place.
+        std::vector<WaitField*> pollers;
+        static List::iterator place(List& list, uint64_t tid) {
+            return std::lower_bound(list.begin(), list.end(), tid, [](const auto& entry, uint64_t value) { return entry.first < value; });
+        }
+        inline void add(Wait wait, WaitField& field);
+        inline void remove(Wait wait, WaitField& field);
+    };
+    // A thread's Wait, kept in the index from when the thread is in the table (bind) until it is gone.
+    class WaitField {
+    public:
+        WaitField() = default;
+        WaitField(Wait wait) : value(wait) {}
+        WaitField(const WaitField& other) : value(other.value) {}
+        ~WaitField() { if (index) index->remove(value, *this); }
+        WaitField& operator=(const WaitField& other) { return *this = other.value; }
+        WaitField& operator=(Wait wait) {
+            if (wait != value) {
+                if (index) {
+                    index->remove(value, *this);
+                    index->add(wait, *this);
+                }
+                value = wait;
+            }
+            return *this;
+        }
+        operator Wait() const { return value; }
+        void bind(WaitIndex& in, uint64_t number, Thread* owner) {
+            index = &in;
+            tid = number;
+            thread = owner;
+            in.add(value, *this);
+        }
+        uint64_t tid = 0;
+        Thread* thread = nullptr;
+        size_t slot = 0; // among the pollers
+    private:
+        Wait value = Wait::none;
+        WaitIndex* index = nullptr;
+    };
     struct Process;
     struct WritableFile;
     using SignalWords = std::array<uint32_t, 32>;
@@ -375,7 +424,8 @@ private:
         std::weak_ptr<uint64_t> waitingRecordDescription;
         uint64_t recordLockBlocker = 0;
         bool noNewPrivileges = false;
-        Wait wait = Wait::none, signalInterruptedWait = Wait::none;
+        WaitField wait;
+        Wait signalInterruptedWait = Wait::none;
         uint64_t clearTid = 0, futexAddress = 0, futexPiOrder = 0;
         std::shared_ptr<SharedFileBytes> futexBacking;
         std::shared_ptr<Process> futexAddressSpace;
@@ -1302,6 +1352,8 @@ private:
         std::chrono::nanoseconds cpuTime;
     };
     std::map<uint64_t, ChildExit> childExits;
+    WaitIndex waitIndex; // before the threads: they leave it as they go
+    std::vector<Thread*> pollersToWake;
     std::map<uint64_t, Thread> threads;
     std::map<uint64_t, Process*> processes; // The live threads own each process.
     std::map<std::string, uint64_t, std::less<>> propertyPollers;
@@ -1321,5 +1373,24 @@ public:
     int64_t kernelSuManagerUid = -1;  // the uid whose APK carries the Manager's certificate
     std::map<std::string, bool, std::less<>> kernelSuSignatures;  // APK path -> whether it is the Manager's
 };
+
+inline void ProbeLinux::WaitIndex::add(Wait wait, WaitField& field) {
+    if (wait == Wait::none) {
+        open.insert(place(open, field.tid), {field.tid, field.thread});
+    } else if (wait == Wait::poll) {
+        field.slot = pollers.size();
+        pollers.push_back(&field);
+    }
+}
+inline void ProbeLinux::WaitIndex::remove(Wait wait, WaitField& field) {
+    if (wait == Wait::none) {
+        const auto at = place(open, field.tid);
+        if (at != open.end() && at->first == field.tid) open.erase(at);
+    } else if (wait == Wait::poll && field.slot < pollers.size() && pollers[field.slot] == &field) {
+        pollers[field.slot] = pollers.back();
+        pollers[field.slot]->slot = field.slot;
+        pollers.pop_back();
+    }
+}
 
 } // namespace nestvane

@@ -155,6 +155,7 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
     // Code without a translation run in place in native processes: instructions, and time in them.
     uint64_t inPlaceInstructions = 0, inPlaceStretched = 0;
     steady_clock::duration inPlaceTime{};
+    uint64_t inPlaceRounds = 0;
     std::array<std::pair<steady_clock::duration, uint64_t>, 512> syscallCost{};
     uint64_t timedCalls = 0, clockRounds = 0, scheduleRounds = 0;
     const auto timeReport = [&] {
@@ -535,7 +536,6 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
                 leftToInterpreter = true;
             } else if (const bool stretching = stretchLeft && linux.threadId() == stretchThread;
                        taken || (!stretching && nativeExecution && linux.nativeAt(machine) && !(init && linux.hasChildEntryAt(cpu.pc)))) {
-                if (!taken && linux.offloadNative(machine)) continue;
                 // A thread that waits in a system call comes back to its svc whenever the wait is tried
                 // again. Entering native code there only to leave it at once costs more than the call.
                 const auto atCall = [&] {
@@ -544,7 +544,9 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
                     if (code) std::memcpy(&next, code, sizeof(next));
                     return next == 0xd4000001;
                 };
-                const auto left = taken ? native::settle(machine, *taken) : atCall() ? native::Exit::syscall : native::run(machine);
+                const bool call = !taken && native::eagerWorkers() && atCall();
+                if (!taken && !call && linux.offloadNative(machine)) continue;
+                const auto left = taken ? native::settle(machine, *taken) : call || atCall() ? native::Exit::syscall : native::run(machine);
                 afterNative = true;
                 if (left == native::Exit::fault && !(++nativeFaults & 0xffff)) {
                     // A sample of what native code could not do itself, for finding memory it cannot reach.
@@ -602,7 +604,11 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
                 // of its own up to the next thing the code around this loop looks after: a system call,
                 // the end of the thread's turn, translated code, a fault.
                 bool ran = false, stretchEnded = false;
-                const auto inPlaceStart = steady_clock::now();
+                // Timed one time in 16: every system call that native code makes comes through here for
+                // its one instruction, and reading the clock twice for each was 2.8 s of 80 on the main
+                // thread while an app opened (the profile of 2026-12-03).
+                const bool timeInPlace = !(++inPlaceRounds & 15);
+                const auto inPlaceStart = timeInPlace ? steady_clock::now() : steady_clock::time_point{};
                 const auto retiredBefore = cpu.retired;
                 // Instructions are fetched from a window onto the code, looked up again when pc leaves
                 // it: nothing in this loop changes the mappings (a system call ends it).
@@ -669,7 +675,7 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
                     ran = true;
                     if (cpu.stop != Stop::running || !(cpu.retired & 4095) || !linux.hasSliceBudget(cpu.retired, 1)) break;
                 }
-                inPlaceTime += steady_clock::now() - inPlaceStart;
+                if (timeInPlace) inPlaceTime += (steady_clock::now() - inPlaceStart) * 16;
                 inPlaceInstructions += cpu.retired - retiredBefore;
                 // A thread that used its whole turn here goes on on a worker, beside the main loop, for as
                 // long as its code is the kind a worker can interpret (FastPath.hpp, interpretInSpace).

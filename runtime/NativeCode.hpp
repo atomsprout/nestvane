@@ -125,6 +125,18 @@ void waitFinished(std::chrono::steady_clock::time_point deadline);
 unsigned workers();
 // Runs handed over and not taken back yet.
 unsigned outstanding();
+// Eager handoff (2.1). A thread's native code goes to a worker when one is free, not only once it has
+// used a whole turn on the main loop: while another thread could run as well, or while a thread is
+// on a worker already (it waits for the main loop at its next system call for as long as the main
+// loop runs guest code itself). Workers and the main loop then look for each other's work for
+// NESTVANE_EAGER_SPIN microseconds (100) before they sleep. The main loop thus mostly does the system
+// calls of threads whose code runs on other cores. Only once the home screen is shown
+// (setEagerActive): Android's start was 13.5% slower with it on an iPad Air. And unasked only on a
+// device with four fast cores or more. NESTVANE_EAGER_WORKERS=0 turns it off and 3 on whatever the
+// cores; 2 leaves out the second condition, 1 hands every thread over, also one that runs alone.
+void setEagerActive(bool active);
+unsigned eagerWorkers();
+uint64_t eagerSpinNanoseconds();
 // Hands the machine's current thread to a free worker, which runs it natively from cpu.pc. False if
 // there is none, or the instruction at pc is not entered natively. `ticket` names the run.
 bool offload(Machine& machine, uint64_t ticket);

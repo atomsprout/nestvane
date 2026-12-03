@@ -42,5 +42,11 @@ fi
 # WebView's flags, read from this file on a debuggable build such as this one. V8 is told not to make
 # machine code: here code made while running is interpreted instruction by instruction anyway, and
 # V8's own interpreter is faster than that. Written at every boot, so that a change here takes effect.
-echo "_ --js-flags=--jitless,--no-decommit-pooled-pages --disable-features=WebViewSurfaceControl" > /data/local/tmp/webview-command-line
+# For trying V8 with its compilers (2.1, "性能 3" in results/G0.md): `touch /data/local/tmp/nestvane-v8-jit`
+# from a shell and start again.
+if [ -e /data/local/tmp/nestvane-v8-jit ]; then
+    echo "_ --js-flags=--no-decommit-pooled-pages --disable-features=WebViewSurfaceControl" > /data/local/tmp/webview-command-line
+else
+    echo "_ --js-flags=--jitless,--no-decommit-pooled-pages --disable-features=WebViewSurfaceControl" > /data/local/tmp/webview-command-line
+fi
 /system/bin/toybox chmod 644 /data/local/tmp/webview-command-line
