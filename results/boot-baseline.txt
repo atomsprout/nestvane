@@ -19,3 +19,7 @@ iPad15,3 1.25 7479 3.32 2026-11-29 e8b8c43
 iPad15,3 1.28 6504 3.46 2026-11-30 afd851d
 iPad15,3 1.29 6087 3.39 2026-11-30 438df65
 iPad15,3 1.31 5454 2.39 2026-12-02 72ab024
+# 2026-12-02: the user reset the bar to the 2.0 release check ("以最后这一次数据为准，重新把当前的数值设置门槛").
+# The memory of the iPad run was not kept, hence "-".
+iPhone14,7 2.0 8655 2.11 2026-12-02 c05b5cf
+iPad15,3 2.0 5559 - 2026-12-02 c05b5cf
