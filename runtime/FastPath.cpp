@@ -1048,6 +1048,7 @@ __attribute__((preserve_none)) void threadedStep(const ThreadedOp* op, CPU* cpu,
     }
     const bool done = runFastAs(*cpu, *memory, f, kind, bits, op->pc, endsRow(kind));
     if (stops) {
+        if constexpr (std::is_same_v<Memory, MachineMemory>) refresh(memory->machine, *memory->windows);
         if (!done) [[unlikely]] { run->last = op; run->undone = 1; return; }
         if (cpu->stop != Stop::running) [[unlikely]] { cpu->pc = op->pc + 4; run->last = op; return; }
     }
@@ -1058,7 +1059,9 @@ __attribute__((preserve_none)) void threadedAny(const ThreadedOp* op, CPU* cpu, 
     Memory* const memory = static_cast<Memory*>(raw);
     cpu->pc = op->pc;
     run->last = op;
-    if (!runFastAs(*cpu, *memory, op->f, op->f.kind, op->f.bits, op->pc, true)) [[unlikely]] { run->last = op; run->undone = 1; return; }
+    const bool done = runFastAs(*cpu, *memory, op->f, op->f.kind, op->f.bits, op->pc, true);
+    if constexpr (std::is_same_v<Memory, MachineMemory>) refresh(memory->machine, *memory->windows);
+    if (!done) [[unlikely]] { run->last = op; run->undone = 1; return; }
     if (cpu->stop != Stop::running) [[unlikely]] { run->last = op; return; }
     [[clang::musttail]] return op[1].handler(op + 1, cpu, raw, run);
 }
@@ -1091,12 +1094,13 @@ __attribute__((preserve_none)) void threadedSpacePair(const ThreadedOp* op, CPU*
     [[clang::musttail]] return op[1].handler(op + 1, cpu, raw, run);
 }
 // A load or a store at a register plus a constant, and a pair of them, when a window has the memory:
-// nothing is called, so the handler needs no frame. Anything else goes to the handler for all cases
-// (windows that are out of date too: it starts them anew).
+// nothing is called, so the handler needs no frame. Anything else goes to the handler for all cases.
+// The windows are not compared with the address space here: host memory of a space moves only on the
+// main loop, in what the handlers for all cases call, and those bring the windows up to date before
+// the next handler runs (as the loop does before a row).
 // `mode`: 0, a constant offset; 1, with the base written back; 2, the offset is a register, shifted left.
 [[clang::always_inline]] inline uint8_t* windowIfFresh(const Machine& machine, MemoryWindows& windows, uint64_t address, unsigned size, bool forWrite) {
     constexpr uint64_t mask = (uint64_t{1} << MemoryWindows::pageShift) - 1;
-    if (windows.generation != (machine.space ? machine.space->generation() : 0)) [[unlikely]] return nullptr;
     const uint64_t plain = machine.dataAddress(address);
     const auto& entry = (forWrite ? windows.write : windows.read)[(plain >> MemoryWindows::pageShift) & (MemoryWindows::entries - 1)];
     if (entry.page == plain >> MemoryWindows::pageShift && (plain & mask) + size <= mask + 1) [[likely]] return entry.base + (plain & mask);
@@ -1572,6 +1576,7 @@ uint64_t executeFastRun(Machine& machine, MemoryWindows& windows, uint64_t start
         run.left = left;
         run.epoch = table.epoch;
         run.table = &table;
+        refresh(machine, windows);
         ops[0].handler(ops, &cpu, &memory, &run);
         const uint64_t went = uint64_t(left - run.left) + run.last->index + 1;
         ran += went;
