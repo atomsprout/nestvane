@@ -983,6 +983,14 @@ struct ThreadedRun {
     // What a host fault in the middle of a pair's load has to put back.
     unsigned first = 32, second = 32;
     uint64_t firstValue = 0, secondValue = 0;
+    // Rows that follow one another without going back to the loop that looks them up: the row that is
+    // running, the instructions of the rows before it, how many more may run, and what a row has to
+    // have been checked at to be gone to (ThreadedRows::epoch).
+    const ThreadedOp* row = nullptr;
+    uint64_t chained = 0;
+    int64_t left = 0;
+    uint64_t epoch = 0;
+    struct ThreadedRows* table = nullptr;
 };
 // The memory is a MachineMemory or a SpaceMemory: each handler is made for one of them.
 using ThreadedHandler = __attribute__((preserve_none)) void (*)(const ThreadedOp*, CPU*, void*, ThreadedRun*);
@@ -1139,12 +1147,17 @@ __attribute__((preserve_none)) void threadedPair(const ThreadedOp* op, CPU* cpu,
     [[clang::musttail]] return op[1].handler(op + 1, cpu, raw, run);
 }
 
-// After the last instruction of a row: where the next one is, unless a branch has said.
-__attribute__((preserve_none)) void threadedEnd(const ThreadedOp* op, CPU* cpu, void*, ThreadedRun* run) {
-    cpu->pc = op->pc;
-    run->last = op - 1;
-}
-__attribute__((preserve_none)) void threadedEndBranched(const ThreadedOp* op, CPU*, void*, ThreadedRun* run) { run->last = op - 1; }
+// After the last instruction of a row (below, after the rows it goes on to).
+template <bool branched>
+__attribute__((preserve_none)) void threadedEnd(const ThreadedOp* op, CPU* cpu, void* raw, ThreadedRun* run);
+// Beside the end of a row, in the pool: the rows it went on to, where the next instruction follows
+// (0) and where a branch went (1), each good for one pc and for the epoch it was found in.
+struct ThreadedLinks {
+    const ThreadedOp* to[2] = {nullptr, nullptr};
+    uint64_t pc[2] = {UINT64_MAX, UINT64_MAX};
+    uint64_t epoch[2] = {0, 0};
+};
+static_assert(sizeof(ThreadedLinks) <= sizeof(ThreadedOp) && alignof(ThreadedLinks) <= alignof(ThreadedOp));
 
 template <class Memory>
 ThreadedHandler threadedHandler(const FastInstruction& f) {
@@ -1250,8 +1263,11 @@ struct ThreadedRows {
     struct Row {
         uint64_t pc = UINT64_MAX;
         uint32_t first = 0, count = 0; // count 0: the word at pc has no decoded form
-        uint64_t checked = 0;          // the call of executeFastRun that last compared the words
+        uint64_t checked = 0;          // the epoch in which the words were last compared
     };
+    // Goes up when what was checked no longer holds: for every call on the main loop (other code may
+    // be at the addresses), every so many instructions on a worker, and when the pool starts anew.
+    uint64_t epoch = 0;
     struct Decoded { uint64_t word = UINT64_MAX; FastInstruction instruction; };
     std::vector<Row> rows;
     std::unique_ptr<ThreadedOp[]> pool; // not initialized: no page of it is touched before it is used
@@ -1274,9 +1290,10 @@ struct ThreadedRows {
     }
     template <class Memory>
     void make(Row& row, uint64_t pc, const uint8_t* bytes, size_t room) {
-        if (used + most + 1 > poolSize) {
+        if (used + most + 2 > poolSize) {
             for (auto& each : rows) each.pc = UINT64_MAX;
             used = 0;
+            ++epoch;
         }
         row.pc = pc;
         row.first = uint32_t(used);
@@ -1295,10 +1312,41 @@ struct ThreadedRows {
             word = 0;
             if (endsRow(instruction.kind)) { branched = true; break; }
         }
-        op[row.count] = {branched ? threadedEndBranched : threadedEnd, pc + row.count * 4, {}, row.count ? 0 : word};
-        used += row.count + 1;
+        op[row.count] = {branched ? threadedEnd<true> : threadedEnd<false>, pc + row.count * 4, {}, row.count ? 0 : word};
+        op[row.count].f.immediate = row.count;
+        new (static_cast<void*>(op + row.count + 1)) ThreadedLinks;
+        used += row.count + 2;
     }
 };
+
+// The end of a row: where the next instruction is, unless a branch has said; and on to the row that
+// begins there, when it has been checked in this epoch and there is room for it in what may still run.
+template <bool branched>
+__attribute__((preserve_none)) void threadedEnd(const ThreadedOp* op, CPU* cpu, void* raw, ThreadedRun* run) {
+    if (!branched) cpu->pc = op->pc;
+    const uint64_t pc = cpu->pc;
+    const int64_t count = op->f.immediate;
+    run->last = op - 1;
+    const int64_t left = run->left - count;
+    if (left < int64_t(ThreadedRows::most)) return;
+    auto* const links = reinterpret_cast<ThreadedLinks*>(const_cast<ThreadedOp*>(op + 1));
+    const unsigned slot = branched && pc != op->pc;
+    const ThreadedOp* next;
+    if (links->pc[slot] == pc && links->epoch[slot] == run->epoch) [[likely]] {
+        next = links->to[slot];
+    } else {
+        const auto& row = run->table->at(pc);
+        if (row.pc != pc || row.checked != run->epoch || !row.count) return;
+        next = run->table->ops(row);
+        links->to[slot] = next;
+        links->pc[slot] = pc;
+        links->epoch[slot] = run->epoch;
+    }
+    run->left = left;
+    run->chained += uint64_t(count);
+    run->row = next;
+    [[clang::musttail]] return next->handler(next, cpu, raw, run);
+}
 
 } // namespace
 
@@ -1323,21 +1371,20 @@ uint64_t executeFastRun(Machine& machine, MemoryWindows& windows, uint64_t start
     // NESTVANE_NO_THREADED=1: one instruction at a time, as before.
     static const bool threaded = !std::getenv("NESTVANE_NO_THREADED");
     static ThreadedRows table(threaded ? 1 << 14 : 0, threaded ? 1 << 17 : 0);
-    static uint64_t calls = 0;
-    const uint64_t call = ++calls;
+    ++table.epoch;
     while (threaded && ran < budget) {
         const uint64_t pc = cpu.pc;
         if (pc - start >= end - start || (pc & 3)) return ran;
         const uint8_t* const code = base + (pc - start);
         auto& row = table.at(pc);
         const size_t room = std::min<uint64_t>((end - pc) / 4, ThreadedRows::most);
-        if (row.pc == pc && row.checked == call) [[likely]] {
+        if (row.pc == pc && row.checked == table.epoch) [[likely]] {
         } else if (row.pc != pc || row.count > room || !table.same(row, code)) {
             table.make<MachineMemory>(row, pc, code, room);
-            row.checked = call;
+            row.checked = table.epoch;
             countThreaded(0);
         } else {
-            row.checked = call;
+            row.checked = table.epoch;
         }
         if (!row.count) {
             if (!ran) countThreaded(3);
@@ -1346,8 +1393,12 @@ uint64_t executeFastRun(Machine& machine, MemoryWindows& windows, uint64_t start
         if (budget - ran < row.count) { countThreaded(4); break; } // the rest one at a time, below
         const ThreadedOp* const ops = table.ops(row);
         ThreadedRun run;
+        run.row = ops;
+        run.left = int64_t(budget - ran);
+        run.epoch = table.epoch;
+        run.table = &table;
         ops[0].handler(ops, &cpu, &memory, &run);
-        const uint64_t went = uint64_t(run.last - ops) + 1;
+        const uint64_t went = run.chained + uint64_t(run.last - run.row) + 1;
         ran += went;
         countThreaded(1);
         countThreaded(2, went);
@@ -1433,7 +1484,7 @@ uint64_t interpretInSpace(CPU& cpu, const GuestSpace& space, const SpaceCode& co
         stopReasons[5].fetch_add(1, std::memory_order_relaxed);
         if (state.row) {
             // The instructions of the row before the one the fault was in are done; that one has pc.
-            const uint64_t went = uint64_t(state.run.last - state.row);
+            const uint64_t went = state.run.chained + uint64_t(state.run.last - state.run.row);
             state.ran += went;
             cpu.retired += went;
             if (state.run.first < 31) cpu.x[state.run.first] = state.run.firstValue;
@@ -1460,6 +1511,7 @@ uint64_t interpretInSpace(CPU& cpu, const GuestSpace& space, const SpaceCode& co
         if (state.ran >= stopCheck) {
             if (stop.load(std::memory_order_relaxed)) { ended = true; break; }
             stopCheck = state.ran + 1024;
+            ++table.epoch; // what rows were checked against may have changed
         }
         const uint64_t pc = cpu.pc;
         if (pc - code.start >= code.end - code.start || (pc & 3) || space.jitCode(pc)) { reason = 0; ended = true; break; }
@@ -1478,7 +1530,10 @@ uint64_t interpretInSpace(CPU& cpu, const GuestSpace& space, const SpaceCode& co
         }
         auto& row = table.at(pc);
         const size_t room = std::min<uint64_t>({(code.end - pc) / 4, (4096 - (pc & 4095)) / 4, ThreadedRows::most});
-        if (row.pc != pc || row.count > room || !table.same(row, bytes)) table.make<SpaceMemory>(row, pc, bytes, room);
+        if (row.pc != pc || row.checked != table.epoch) {
+            if (row.pc != pc || row.count > room || !table.same(row, bytes)) table.make<SpaceMemory>(row, pc, bytes, room);
+            row.checked = table.epoch;
+        }
         const ThreadedOp* const ops = table.ops(row);
         if (!row.count) {
             reason = 1;
@@ -1489,10 +1544,14 @@ uint64_t interpretInSpace(CPU& cpu, const GuestSpace& space, const SpaceCode& co
         if (budget - state.ran < row.count) break; // the rest one at a time, below
         state.run = {};
         state.run.last = ops;
+        state.run.row = ops;
+        state.run.left = int64_t(std::min(budget, stopCheck) - state.ran);
+        state.run.epoch = table.epoch;
+        state.run.table = &table;
         state.row = ops;
         ops[0].handler(ops, &cpu, &memory, &state.run);
         state.row = nullptr;
-        const uint64_t went = uint64_t(state.run.last - ops) + 1 - state.run.undone;
+        const uint64_t went = state.run.chained + uint64_t(state.run.last - state.run.row) + 1 - state.run.undone;
         state.ran += went;
         cpu.retired += went;
         if (state.run.undone) { reason = state.run.pair ? 3 : 2; ended = true; break; }
