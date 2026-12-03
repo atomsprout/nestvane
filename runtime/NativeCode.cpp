@@ -1081,8 +1081,13 @@ Exit settle(Machine& machine, const Result& result) {
         }
         // Mapped memory that nothing has written yet has no host pages. The interpreter reads it as
         // zeros without giving it any, so native code would fault there again and again.
+        // The fault address keeps the tag bionic puts in the top byte of heap pointers (0xb4), which the
+        // host ignores on an access and no host address has: without taking it off, never-written heap
+        // memory was not found here, and every read of it was left to the interpreter (2.4 million in
+        // 75 s of opening an app).
+        const uint64_t plainFault = result.faultAddress & 0x00ff'ffff'ffff'ffffULL;
         uint64_t address = 0;
-        if ((result.signal == SIGSEGV || result.signal == SIGBUS) && space.guestAddress(result.faultAddress, address) &&
+        if ((result.signal == SIGSEGV || result.signal == SIGBUS) && space.guestAddress(plainFault, address) &&
             address < GuestSpace::size && space.mapped(address) && !space.backed(address) && space.touch(address)) {
             ++counters.backed;
             return Exit::retry;
@@ -1090,9 +1095,9 @@ Exit settle(Machine& machine, const Result& result) {
         // Guest code touched a page of a mapped file that the file no longer has (below).
         // Asked only of memory the guest has: the checks that ART leaves to a fault at a null pointer
         // come this way by the thousand.
-        if (result.signal == SIGBUS && result.faultAccess && space.guestAddress(result.faultAddress, address) &&
+        if (result.signal == SIGBUS && result.faultAccess && space.guestAddress(plainFault, address) &&
             address >= 0x10000 && address < GuestSpace::size && space.mapped(address) && space.backed(address) &&
-            repairFilePage(result.faultAddress, result.faultAccess))
+            repairFilePage(plainFault, result.faultAccess))
             return Exit::retry;
         // An access whose base register is in one megabyte and whose address is in the next, where the
         // two are in different pieces of host memory: it lands in the guard pages between them. Each
@@ -1149,7 +1154,7 @@ Exit settle(Machine& machine, const Result& result) {
         {
             bool inRun = false;
             unsigned kind = 4;
-            if (space.guestAddress(result.faultAddress, address, &inRun))
+            if (space.guestAddress(plainFault, address, &inRun))
                 kind = address < 0x10000 ? 0 : inRun ? 3 : !space.mapped(address) ? 2 : space.backed(address) ? 1 : 2;
             ++counters.faultKinds[kind];
             if (kind == 4) {

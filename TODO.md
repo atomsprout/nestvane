@@ -292,10 +292,11 @@ Termux 挪到 1.28（用户 2026-11-30 定）；为它做的几处通用修复�
 
 - [x] chmod 认 CAP_FOWNER，装应用时能写下 verify 结果（微信读书主界面 8.0 → 3–4 秒）。已提交（be95cef），没发版，随下一版走
 - [x] mmap 忽略超出客体地址范围的提示，Hermes（React Native）不再因 ENOMEM 崩溃。已提交（be95cef），随下一版走
-- [ ] 翻译代码去掉地址高字节（bionic 的 0xb4 标签）：`rewrite.py` 换基址时多一条 `and`，重新翻译系统镜像。验收：内置采样（`NESTVANE_INIT_SAMPLE_CODE=1`）里“no guest memory”从每 75 秒 241 万降到接近 0；微信读书打开和切标签变快；开机不慢于基线 5%
+- [x] 带标签的堆指针：错在出错处理查客体内存时没去掉高字节，没写过的堆内存每次读都交给解释器。改了 `runtime/NativeCode.cpp` 三处，不用重新翻译。75 秒里交给解释器的出错 244 万 → 约 150 万，客体指令多 12–21%。没发版，随下一版走
+- [ ] 剩下约 125 万次是翻译好的代码 `ret` 到没有翻译的代码：先修内置采样的归属（现在全是 unattributed），找出是哪些文件，再给它们翻译
 - [ ] 修后再剖析一次（xctrace 用 `--launch -- com.atomsprout.nestvane` 启动才录得到），决定下一步
 - [ ] 内核层多线程：先写设计（哪些状态要锁、按进程还是按系统调用分），再动手。验收：打开应用时不止一个核在跑，点按等待明显变短
-- [ ] 测完把 iPad 上微信读书的标签开关恢复（`cmd activity compat reset NATIVE_HEAP_POINTER_TAGGING com.tencent.weread`），并删掉 iPad 上 Nestvane 的 `Library/Translations/weread-oat.dylib`（已无用，308 MB）
+- [ ] （标签开关已恢复）删掉 iPad 上 Nestvane 的 `Library/Translations/weread-oat.dylib`（已无用，308 MB）
 - 暂缓：提前编译、翻译装上的应用（实测没有变快）
 
 ## 2.1 打不开的应用逐个查（约 1 周）
