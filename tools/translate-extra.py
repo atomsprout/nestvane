@@ -13,6 +13,7 @@ signed with the identity (a SHA-1 hash or name of the Apple Development identity
 signed Nestvane: iOS refuses code signed otherwise). With --device it is copied into Nestvane's
 Library/Translations on that device; it is used from the next start of the app.
 """
+import concurrent.futures
 import importlib.util
 import os
 import subprocess
@@ -55,15 +56,29 @@ def main():
         base += (size + 0x10000 + 0x3FFFF) & ~0x3FFFF
     if base > LIMIT:
         sys.exit("the files need guest addresses up to 0x%x, beyond 0x%x" % (base, LIMIT))
-    for symbol, path, start in jobs:
+    def translate(job):
+        symbol, path, start = job
         assembly, output = os.path.join(objects, symbol + ".S"), os.path.join(objects, symbol + ".o")
+        stamp = os.path.join(objects, symbol + ".stamp")
+        if os.path.exists(output) and os.path.exists(stamp):
+            return job, "kept"
         result = subprocess.run([sys.executable, build.REWRITER, *build.OPTIONS, "--base", hex(start), "--name", symbol, path, assembly],
                                 capture_output=True, text=True)
         if result.returncode:
-            sys.exit("translating %s failed: %s" % (path, result.stderr.strip().splitlines()[-1]))
+            return job, "FAILED " + (result.stderr.strip().splitlines() or ["?"])[-1]
         subprocess.run(["clang", *TARGET, "-x", "assembler", "-c", assembly, "-o", output], check=True)
         os.remove(assembly)
-        print("%-40s base=0x%x %s" % (os.path.basename(path), start, " ".join(result.stdout.splitlines()[0].split()[:3])), flush=True)
+        open(stamp, "w").write("done")
+        return job, " ".join(result.stdout.splitlines()[0].split()[:3])
+    # A file that cannot be translated keeps its address and is interpreted, as before.
+    failed = set()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(4, (os.cpu_count() or 8) - 2)) as pool:
+        for (symbol, path, start), summary in pool.map(translate, jobs):
+            if summary.startswith("FAILED"):
+                failed.add(symbol)
+            print("%-40s base=0x%x %s" % (os.path.basename(path)[-40:], start, summary), flush=True)
+    jobs = [job for job in jobs if job[0] not in failed]
+    modules = [module for module in modules if module[2] not in failed]
     lines = ["#include <stdint.h>",
              "struct NativeModule { uint64_t key, size; const uint64_t* info; uint64_t base; const char* name; };"]
     lines += ["extern const uint64_t guest_module_%s[];" % symbol for _, _, symbol, _, _ in modules]
