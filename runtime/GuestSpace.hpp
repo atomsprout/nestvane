@@ -131,6 +131,19 @@ public:
         lastGap_ = {below, above - below};
         return false;
     }
+    // How far the code without a translation that pc is in goes, at most to `end`: every address from
+    // pc up to the result answers hasCode with false. 0 if pc itself is translated code.
+    uint64_t untranslatedUntil(uint64_t pc, uint64_t end) const {
+        if (hasCode(pc)) return 0;
+        if (pc - lastGap_.start < lastGap_.length && lastGap_.length < end - lastGap_.start) end = lastGap_.start + lastGap_.length;
+        else if (pc - lastGap_.start >= lastGap_.length) return pc + 4;
+        if (jitState_) {
+            // The JIT's state is kept for every 4 KiB of its window.
+            if (pc - jitLow < jitHigh - jitLow) end = std::min(end, (pc | 0xfff) + 1);
+            else if (pc < jitLow) end = std::min(end, jitLow);
+        }
+        return end;
+    }
     // The optional JIT's record of this space (Jit.hpp), and its per-8-KiB state of the JIT's window.
     jit::Space* jitSpace() const { return jit_; }
     void setJitSpace(jit::Space* space, const uint8_t* state) { jit_ = space; jitState_ = state; }

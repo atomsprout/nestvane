@@ -602,13 +602,14 @@ ProbeLinux::RootPolicy ProbeLinux::rootPolicy() {
 
 void ProbeLinux::addToyboxLinks() {
     // Called while the root is being set up, before the system image is there to look in: a link
-    // to a command the image does have is the same program.
+    // to a command the image does have is the same program. getprop and setprop are not among them: Android's
+    // toybox has neither (they are in toolbox), and the image has its own (fixtures/android17-getprop.c).
     static constexpr std::string_view commands[] = {
         "basename", "cat", "chgrp", "chmod", "chown", "cmp", "cp", "cut", "date", "dd", "df", "diff", "dirname",
-        "dmesg", "du", "echo", "env", "file", "find", "free", "getenforce", "getprop", "grep", "head",
+        "dmesg", "du", "echo", "env", "file", "find", "free", "getenforce", "grep", "head",
         "hostname", "id", "ifconfig", "kill", "killall", "ln", "log", "ls", "lsof", "md5sum", "mkdir", "mount",
         "mv", "netstat", "nproc", "pgrep", "pidof", "pkill", "printf", "ps", "pwd", "readlink", "realpath",
-        "rm", "rmdir", "sed", "setenforce", "setprop", "sha256sum", "sleep", "sort", "stat", "tail", "tar",
+        "rm", "rmdir", "sed", "setenforce", "sha256sum", "sleep", "sort", "stat", "tail", "tar",
         "tee", "timeout", "top", "touch", "tr", "umount", "uname", "uptime", "wc", "which", "whoami", "xargs"};
     for (const auto command : commands) {
         auto path = "/system/bin/" + std::string(command);
@@ -1687,6 +1688,12 @@ uint64_t ProbeLinux::freeMemory(const Machine& machine) const {
 
 std::optional<ProbeLinux::Descriptor> ProbeLinux::find(std::string_view path, uint32_t flags,
                                                        const Machine* machine) const {
+    if (path == "/dev/nestvane-log") {
+        Descriptor entry{std::string(path), {}, flags, Node::regular};
+        entry.snapshot = std::make_shared<std::string>(guestLogFor(userId()));
+        entry.bytes = {reinterpret_cast<const uint8_t*>(entry.snapshot->data()), entry.snapshot->size()};
+        return entry;
+    }
     if (path == "/proc/meminfo") {
         Descriptor entry{std::string(path), {}, flags, Node::regular};
         entry.snapshot = std::make_shared<std::string>();
@@ -3698,6 +3705,54 @@ std::array<uint8_t, 4> netlinkNetwork32(uint32_t value) {
     return {uint8_t(value >> 24), uint8_t(value >> 16), uint8_t(value >> 8), uint8_t(value)};
 }
 } // namespace
+
+void ProbeLinux::keepGuestLog(uint8_t priority, std::string_view message) {
+    using namespace std::chrono;
+    const auto now = system_clock::now();
+    const std::time_t seconds = system_clock::to_time_t(now);
+    std::tm local{};
+    localtime_r(&seconds, &local);
+    char prefix[64];
+    static constexpr char letters[] = "??VDIWEF";
+    const int length = std::snprintf(prefix, sizeof(prefix), "%02d-%02d %02d:%02d:%02d.%03d %5u %5u %c ", local.tm_mon + 1, local.tm_mday,
+                                     local.tm_hour, local.tm_min, local.tm_sec,
+                                     int(duration_cast<milliseconds>(now.time_since_epoch()).count() % 1000),
+                                     unsigned(processId()), unsigned(currentTid), priority < 8 ? letters[priority] : '?');
+    // "tag: first line", and the tag again before each further line, as logcat has it.
+    message = message.substr(0, 8192);
+    const auto colon = message.find(": ");
+    const auto tag = colon == std::string_view::npos ? std::string_view{} : message.substr(0, colon + 2);
+    std::string text;
+    for (bool first = true; !message.empty() || first; first = false) {
+        const auto end = message.find('\n');
+        text.append(prefix, size_t(length));
+        if (!first) text += tag;
+        text += message.substr(0, end);
+        text.push_back('\n');
+        if (end == std::string_view::npos) break;
+        message.remove_prefix(end + 1);
+        if (message.empty()) break;
+    }
+    // Half a megabyte at most, in two halves: lines are only appended, as in keepDiagnosticLine.
+    constexpr size_t half = 256 * 1024;
+    if (guestLogBytes + text.size() > half) {
+        guestLogOlder.swap(guestLog);
+        guestLog.clear();
+        guestLogBytes = 0;
+    }
+    guestLogBytes += text.size();
+    guestLog.push_back({userId(), std::move(text)});
+}
+
+std::string ProbeLinux::guestLogFor(uint32_t uid) const {
+    // Android's own users (root, system, shell) read everything, an app what it wrote itself.
+    const bool all = uid < 10000;
+    std::string text;
+    for (const auto* part : {&guestLogOlder, &guestLog})
+        for (const auto& line : *part)
+            if (all || line.uid == uid) text += line.text;
+    return text;
+}
 
 void ProbeLinux::keepDiagnosticLine(std::string_view message) {
     static const auto began = std::chrono::steady_clock::now();
@@ -14182,6 +14237,7 @@ bool ProbeLinux::syscall(Machine& machine) {
                 uint64_t written = 0;
                 std::string message;
                 bool readable = true;
+                uint8_t priority = 0;
                 for (uint64_t i = 0; i < x[2]; ++i) {
                     std::array<uint64_t, 2> vector{};
                     if (x[1] > UINT64_MAX - i * sizeof(vector)) { readable = false; break; }
@@ -14197,6 +14253,7 @@ bool ProbeLinux::syscall(Machine& machine) {
                     written += vector[1];
                     // liblog writes a packed header. Bionic's async-safe writer splits it into three vectors.
                     const auto tag = x[2] == 4 ? 2 : x[2] == 6 ? 4 : x[2];
+                    if (i + 1 == tag && vector[1] == 1) priority = bytes[0];
                     if (i < tag) continue;
                     std::string_view part(reinterpret_cast<const char*>(bytes), vector[1]);
                     part = part.substr(0, part.find('\0'));
@@ -14211,6 +14268,7 @@ bool ProbeLinux::syscall(Machine& machine) {
                     }
                     if (androidLogObserver) androidLogObserver(message);
                     keepDiagnosticLine(message);
+                    keepGuestLog(priority, message);
                     message.push_back('\n');
                     captureLog(androidOutput, recentAndroidOutput, 128 * 1024, message);
                 }

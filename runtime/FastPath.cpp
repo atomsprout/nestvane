@@ -117,40 +117,61 @@ inline void writeStack(CPU& cpu, unsigned n, uint64_t value, unsigned bits) {
     else cpu.sp = value & ones(bits);
 }
 
+// Entries from before host memory of the address space last moved are dropped.
+inline void refresh(const Machine& machine, MemoryWindows& windows) {
+    const uint64_t now = machine.space ? machine.space->generation() : 0;
+    if (windows.generation != now) [[unlikely]] {
+        windows.clear();
+        windows.generation = now;
+    }
+}
+
+// The page of a window that a successful access of `address` was in, for the next ones.
+void remember(const Machine& machine, MemoryWindows& windows, uint64_t address, bool forWrite) {
+    constexpr uint64_t size = uint64_t{1} << MemoryWindows::pageShift;
+    uint64_t start = 0, end = 0;
+    uint8_t* base = nullptr;
+    if (!machine.dataWindow(address, forWrite, start, end, base)) return;
+    refresh(machine, windows); // finding a window for writing gives shared memory a copy of its own
+    const uint64_t page = address & ~(size - 1);
+    if (page < start || end - page < size) return;
+    windows.set(forWrite, address >> MemoryWindows::pageShift, base + (page - start));
+}
+
 // A load or a store of up to 8 bytes, through a window when there is one.
-bool load(Machine& machine, MemoryWindows* windows, uint64_t address, unsigned size, uint64_t& value) {
+inline bool load(Machine& machine, MemoryWindows* windows, uint64_t address, unsigned size, uint64_t& value) {
+    constexpr uint64_t mask = (uint64_t{1} << MemoryWindows::pageShift) - 1;
     if (windows) {
-        for (const auto& window : windows->read) {
-            if (address - window.start < window.end - window.start && size <= window.end - address) {
-                std::memcpy(&value, window.base + (address - window.start), size);
-                return true;
-            }
+        refresh(machine, *windows);
+        const uint64_t plain = machine.dataAddress(address);
+        const auto& entry = windows->read[(plain >> MemoryWindows::pageShift) & (MemoryWindows::entries - 1)];
+        if (entry.page == plain >> MemoryWindows::pageShift && (plain & mask) + size <= mask + 1) [[likely]] {
+            std::memcpy(&value, entry.base + (plain & mask), size);
+            return true;
         }
     }
     if (!machine.readInto(address, {reinterpret_cast<uint8_t*>(&value), size})) return false;
-    MemoryWindows::Window found;
-    if (windows && machine.dataWindow(address, false, found.start, found.end, found.base)) {
-        std::copy_backward(windows->read.begin(), windows->read.end() - 1, windows->read.end());
-        windows->read[0] = found;
+    if (windows) {
+        refresh(machine, *windows); // the access itself may have given the memory host pages
+        remember(machine, *windows, machine.dataAddress(address), false);
     }
     return true;
 }
 
-bool store(Machine& machine, MemoryWindows* windows, uint64_t address, unsigned size, uint64_t value) {
+inline bool store(Machine& machine, MemoryWindows* windows, uint64_t address, unsigned size, uint64_t value) {
+    constexpr uint64_t mask = (uint64_t{1} << MemoryWindows::pageShift) - 1;
     if (windows) {
-        for (const auto& window : windows->write) {
-            if (address - window.start < window.end - window.start && size <= window.end - address) {
-                std::memcpy(window.base + (address - window.start), &value, size);
-                return true;
-            }
+        refresh(machine, *windows);
+        const uint64_t plain = machine.dataAddress(address);
+        const auto& entry = windows->write[(plain >> MemoryWindows::pageShift) & (MemoryWindows::entries - 1)];
+        if (entry.page == plain >> MemoryWindows::pageShift && (plain & mask) + size <= mask + 1) [[likely]] {
+            std::memcpy(entry.base + (plain & mask), &value, size);
+            return true;
         }
     }
     if (!machine.write(address, {reinterpret_cast<const uint8_t*>(&value), size})) return false;
-    MemoryWindows::Window found;
-    if (windows && machine.dataWindow(address, true, found.start, found.end, found.base)) {
-        std::copy_backward(windows->write.begin(), windows->write.end() - 1, windows->write.end());
-        windows->write[0] = found;
-    }
+    if (windows) remember(machine, *windows, machine.dataAddress(address), true);
+    if (windows) refresh(machine, *windows);
     return true;
 }
 
@@ -877,6 +898,36 @@ void runFast(CPU& cpu, Memory& memory, const FastInstruction& f) {
 void executeFast(Machine& machine, const FastInstruction& instruction, MemoryWindows* windows) {
     MachineMemory memory{machine, windows};
     runFast(machine.cpu, memory, instruction);
+}
+
+uint64_t executeFastRun(Machine& machine, MemoryWindows& windows, uint64_t start, uint64_t end, const uint8_t* base, uint64_t budget) {
+    // Decoded forms by where the instruction is, each good for the word it was made from: code that
+    // changed, or other code at an address that shares the entry, is decoded again.
+    struct Decoded {
+        uint64_t word = UINT64_MAX;
+        FastInstruction instruction;
+    };
+    static constexpr size_t slots = 1 << 14;
+    static std::vector<Decoded> cache(slots);
+    MachineMemory memory{machine, &windows};
+    auto& cpu = machine.cpu;
+    uint64_t ran = 0;
+    while (ran < budget) {
+        const uint64_t pc = cpu.pc;
+        if (pc - start >= end - start || (pc & 3)) break;
+        uint32_t word;
+        std::memcpy(&word, base + (pc - start), sizeof(word));
+        auto& entry = cache[(pc >> 2) & (slots - 1)];
+        if (entry.word != word) [[unlikely]] {
+            entry.word = word;
+            entry.instruction = decodeFast(word);
+        }
+        if (entry.instruction.kind == FastInstruction::none) break;
+        runFast(cpu, memory, entry.instruction);
+        ++ran;
+        if (cpu.stop != Stop::running) break;
+    }
+    return ran;
 }
 
 namespace {

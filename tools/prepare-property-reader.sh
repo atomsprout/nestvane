@@ -21,6 +21,21 @@ if [[ -f "$root/system/bin/cmd" ]]; then
     ld.lld -m aarch64elf -pie --dynamic-linker /system/bin/bootstrap/linker64 -z max-page-size=${NESTVANE_PAGE_SIZE:-4096} \
         -e _start --allow-shlib-undefined generated/android17-apk-install.o --no-as-needed "$libc" \
         -o "$root/system/bin/nestvane-apk-install"
+    # The shell commands the image leaves out: getprop and setprop (Android's are in toolbox), pm and am
+    # (scripts in Android too), and a logcat that prints the log Nestvane keeps (there is no logd).
+    for tool in getprop setprop; do
+        define=""
+        [[ $tool == setprop ]] && define="-DSETPROP"
+        xcrun clang --target=aarch64-linux-android -std=gnu17 -O2 -Wall -Wextra -Werror $define \
+            -ffreestanding -fno-stack-protector -fno-builtin -fPIE -c fixtures/android17-getprop.c -o generated/android17-$tool.o
+        ld.lld -m aarch64elf -pie --dynamic-linker /system/bin/bootstrap/linker64 -z max-page-size=${NESTVANE_PAGE_SIZE:-4096} \
+            -e _start --allow-shlib-undefined generated/android17-$tool.o --no-as-needed "$libc" \
+            -o "$root/system/bin/$tool"
+    done
+    for tool in pm am logcat; do
+        cp fixtures/android17-$tool.sh "$root/system/bin/$tool"
+        chmod 755 "$root/system/bin/$tool"
+    done
     mkdir -p "$root/system/etc/nestvane"
     cp fixtures/android17-apk-ready.sh "$root/system/etc/nestvane/apk-ready.sh"
     cp fixtures/android17-trim.sh "$root/system/etc/nestvane/trim.sh"

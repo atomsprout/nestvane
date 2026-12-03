@@ -1220,13 +1220,14 @@ bool Machine::codeInSpace(uint64_t address, uint64_t& start, uint64_t& end) cons
     return end > start;
 }
 
-bool Machine::codeWindow(uint64_t address, uint64_t& start, uint64_t& end, const uint8_t*& base) const {
+bool Machine::codeWindow(uint64_t address, uint64_t& start, uint64_t& end, const uint8_t*& base, bool* image) const {
     constexpr unsigned writableFlag = 2;
     size_t hint = codeHint;
     const auto index = findSegment(address, sizeof(uint32_t), executable, hint);
     if (index == segments.size()) return false;
     const auto& segment = segments[index];
     if (segment.flags & writableFlag) return false;
+    if (image) *image = segment.imageView != nullptr;
     if (segment.imageView || (!segment.shared && !segment.anonymousPages)) {
         start = segment.address;
         end = segment.address + (segment.accessibleSize() & ~uint64_t{3});

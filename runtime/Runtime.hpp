@@ -397,7 +397,8 @@ struct Machine {
     // Where the instructions around `address` are in host memory, for fetching many in a row: from
     // `start` to `end` they are at `base` onward. Only code that cannot be written, which nothing
     // short of a change of mappings moves; false otherwise, and the caller fetches one at a time.
-    bool codeWindow(uint64_t address, uint64_t& start, uint64_t& end, const uint8_t*& base) const;
+    // With `image`: whether the code is a file of the system image, mapped as it is there.
+    bool codeWindow(uint64_t address, uint64_t& start, uint64_t& end, const uint8_t*& base, bool* image = nullptr) const;
     // The code segment around `address` when it is in the guest address space and cannot be written:
     // a worker can then fetch its instructions through the space (FastPath.hpp, SpaceCode).
     bool codeInSpace(uint64_t address, uint64_t& start, uint64_t& end) const;

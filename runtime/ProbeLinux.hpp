@@ -108,6 +108,8 @@ struct ProbeLinux {
     bool hasSliceBudget(uint64_t retired, uint64_t count) const {
         return retired <= sliceEnd && count <= sliceEnd - retired;
     }
+    // How many more instructions the thread's turn has.
+    uint64_t sliceBudget(uint64_t retired) const { return retired <= sliceEnd ? sliceEnd - retired : 0; }
     std::string workerReport(const Machine& machine, uint64_t observedProcess = 0) const;
     std::string memoryReport(const Machine& machine) const;
     // How long the scheduler slept because no guest thread could run, how often, and thread switches.
@@ -156,6 +158,14 @@ struct ProbeLinux {
     std::string recentAndroidOutput;
     std::string watchdogReport;
     bool captureAndroidLogs = false;
+    // For the guest's logcat (fixtures/android17-logcat.sh; the image has no logd): the last of Android's
+    // log as logcat prints it, newest in guestLog, with the user each line came from. An app is given
+    // its own lines, the shell and the system all of them (guestLogFor), in the file /dev/nestvane-log.
+    struct GuestLogLine { uint32_t uid; std::string text; };
+    std::vector<GuestLogLine> guestLog, guestLogOlder;
+    size_t guestLogBytes = 0;
+    void keepGuestLog(uint8_t priority, std::string_view message);
+    std::string guestLogFor(uint32_t uid) const;
     // For Export Diagnostics (DynamicProbe.hpp): the last of Android's log with the time and the process
     // of each line, in two halves that take turns (the older is dropped when the newer fills), and while
     // a report is being made, everything logged since it was asked for.

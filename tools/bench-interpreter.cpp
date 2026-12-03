@@ -39,8 +39,19 @@ int main(int argc, char** argv) {
                 size_t(&benchEnd - &benchStart));
     Image image{codeStart, {}, {}};
     image.segments.push_back(Segment{codeStart, DenseBytes(std::move(code)), read | execute});
-    image.segments.push_back(Segment{bufferAddress, DenseBytes(std::vector<uint8_t>(bufferSize)), read | write});
     Machine machine(image);
+    // The buffer as an app's memory is on a device: anonymous pages of a guest address space.
+    // NESTVANE_BENCH_PLAIN_MEMORY=1: plain bytes.
+    const bool plainMemory = std::getenv("NESTVANE_BENCH_PLAIN_MEMORY");
+    const auto machineSpace = std::make_shared<GuestSpace>();
+    if (plainMemory) {
+        machine.insertSegment(Segment{bufferAddress, DenseBytes(std::vector<uint8_t>(bufferSize)), read | write});
+    } else {
+        Segment memory{bufferAddress, {}, read | write, bufferSize, false, {}, 0, true};
+        memory.anonymousPages = AnonymousPages::allocateIn(machineSpace, bufferAddress, bufferSize);
+        if (!memory.anonymousPages) { std::printf("FAIL: no guest memory\n"); return 1; }
+        machine.insertSegment(std::move(memory));
+    }
     auto& cpu = machine.cpu;
     cpu.pc = reinterpret_cast<uint64_t>(&interpreter_bench);
     cpu.x[0] = bufferAddress;
@@ -58,6 +69,7 @@ int main(int argc, char** argv) {
     uint64_t windowStart = 0, windowEnd = 0;
     const uint8_t* window = nullptr;
     const bool noWindows = std::getenv("NESTVANE_BENCH_NO_WINDOWS");
+    const bool oneByOne = std::getenv("NESTVANE_BENCH_ONE_BY_ONE");
     MemoryWindows dataWindows;  // as the runtime's loop has them between two system calls
     while (cpu.pc != returnAddress) {
         const uint8_t* bytes;
@@ -65,6 +77,14 @@ int main(int argc, char** argv) {
         else if (!slow && machine.codeWindow(cpu.pc, windowStart, windowEnd, window)) bytes = window + (cpu.pc - windowStart);
         else { windowStart = windowEnd = 0; bytes = machine.readInstruction(cpu.pc); }
         if (!bytes) { std::printf("FAIL: no instruction at 0x%llx\n", (unsigned long long)cpu.pc); return 1; }
+        // Stretches of decoded instructions in one go, as the runtime's loop runs them.
+        if (!slow && !noWindows && !oneByOne && window && executeFastRun(machine, dataWindows, windowStart, windowEnd, window, 4096)) {
+            if (cpu.stop != Stop::running) {
+                std::printf("FAIL: stopped at 0x%llx, fault address 0x%llx\n", (unsigned long long)cpu.pc, (unsigned long long)cpu.faultAddress);
+                return 1;
+            }
+            continue;
+        }
         uint32_t word;
         std::memcpy(&word, bytes, sizeof(word));
         auto& entry = fastWords[((word ^ (word >> 16)) * 0x9e3779b9U) >> 19];

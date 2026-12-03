@@ -216,6 +216,8 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
     // NESTVANE_NO_FAST_PATH=1 leaves every instruction to the interpreter and fetches each one by
     // itself, for comparison.
     static const bool fastPath = !std::getenv("NESTVANE_NO_FAST_PATH");
+    // Where loads and stores of interpreted code go directly, between two system calls (FastPath.hpp).
+    MemoryWindows dataWindows;
     const auto fastWord = [&](uint32_t value) -> const FastInstruction& {
         auto& entry = fastWords[((value ^ (value >> 16)) * 0x9e3779b9U) >> 19];
         if (entry.word != value) {
@@ -607,7 +609,9 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
                 uint64_t windowStart = 0, windowEnd = 0;
                 const uint8_t* window = nullptr;
                 // Likewise the memory loads and stores go to.
-                MemoryWindows dataWindows;
+                dataWindows.clear();
+                // NESTVANE_NO_FAST_RUNS=1: every instruction on its own, as before, for comparison.
+                static const bool fastRuns = !std::getenv("NESTVANE_NO_FAST_RUNS");
                 for (;;) {
                     const uint8_t* code;
                     if (cpu.pc - windowStart < windowEnd - windowStart && !(cpu.pc & 3)) {
@@ -619,6 +623,19 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
                         code = machine.readInstruction(cpu.pc);
                     }
                     if (!code) break;
+                    // Code without a translation, as far as the window and the thread's turn go, in one
+                    // go: nothing below has to be asked again for each of its instructions. What that
+                    // run does not have (an instruction with no decoded form, a system call) is done
+                    // below, one instruction at a time, as up to 2.0 every instruction was.
+                    if (fastPath && window && !leftToInterpreter && fastRuns) {
+                        const uint64_t until = machine.space->untranslatedUntil(cpu.pc, windowEnd);
+                        const uint64_t budget = std::min<uint64_t>(4096 - (cpu.retired & 4095), linux.sliceBudget(cpu.retired));
+                        if (until > cpu.pc && budget && executeFastRun(machine, dataWindows, windowStart, until, window, budget)) {
+                            ran = true;
+                            if (cpu.stop != Stop::running || !(cpu.retired & 4095) || !linux.hasSliceBudget(cpu.retired, 1)) break;
+                            continue;
+                        }
+                    }
                     std::memcpy(&word, code, sizeof(word));
                     // In translated code only on a stretch after a fault; and not for an exclusive or atomic
                     // access there, which other threads running natively beside this one would not see as one.
@@ -665,6 +682,23 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
                     if (code.end > code.start && linux.offloadInterpreter(machine, code)) continue;
                 }
                 if (ran || stretchEnded) continue;
+            }
+            // A process that is interpreted as a whole (its program has no translation: one run from a
+            // shell, Termux's) came round this whole loop for every instruction. Its decoded instructions
+            // run in one go too, up to the next thing this loop looks at: the end of the thread's turn,
+            // a sample, a system call.
+            if (fastPath && cpu.retired < nextSample) {
+                static const bool fastRuns = !std::getenv("NESTVANE_NO_FAST_RUNS");
+                uint64_t codeStart = 0, codeEnd = 0;
+                const uint8_t* codeBase = nullptr;
+                const uint64_t budget = std::min({uint64_t{4096} - (cpu.retired & 4095), linux.sliceBudget(cpu.retired),
+                                                  nextSample - cpu.retired, instructionLimit - cpu.retired});
+                // Not the system's own code where the loops below stand in for some of it (bootAot).
+                bool image = false;
+                if (fastRuns && budget && machine.codeWindow(cpu.pc, codeStart, codeEnd, codeBase, &image) && !(image && bootAot)) {
+                    dataWindows.clear();
+                    if (executeFastRun(machine, dataWindows, codeStart, codeEnd, codeBase, budget)) continue;
+                }
             }
             const auto* bytes = machine.readInstruction(cpu.pc);
             if (!bytes) {

@@ -42,15 +42,43 @@ struct FastInstruction {
 };
 
 // Host memory that loads and stores go to directly (Machine::dataWindow), for a run of instructions
-// in which the mappings do not change: no system call between. A few windows for reading and a few
-// for writing, the most recently found first.
+// in which the mappings do not change: no system call between. One entry for each of a few guest
+// pages, found by the page's number, for reading and for writing; the address is looked up with its
+// top byte taken off where the process has it ignored, as Android's heap pointers need (up to 2.0
+// such an address never had a window, and every access through one searched the segments).
 struct MemoryWindows {
-    struct Window {
-        uint64_t start = 0, end = 0;
-        uint8_t* base = nullptr;
+    static constexpr unsigned pageShift = 14, entries = 256;
+    struct Page {
+        uint64_t page = UINT64_MAX; // the guest address of the page, shifted
+        uint8_t* base = nullptr;    // host memory of the page's first byte
     };
-    std::array<Window, 4> read{}, write{};
-    void clear() { read = {}; write = {}; }
+    std::array<Page, entries> read{}, write{};
+    // Which entries are in use, so that starting anew costs what was used: the runtime's loop starts
+    // anew after every system call and fault, mostly with a handful of entries. Bit 15: for writing.
+    std::array<uint16_t, 48> used{};
+    unsigned usedCount = 0;
+    // GuestSpace::generation when the entries were found. Host memory moves when a shared chunk gets a
+    // copy of its own at the first write (the process's, or another thread's of it on a worker): an
+    // entry from before would go on reading what the memory held then.
+    uint64_t generation = 0;
+    void set(bool forWrite, uint64_t page, uint8_t* base) {
+        const unsigned index = page & (entries - 1);
+        auto& entry = (forWrite ? write : read)[index];
+        if (entry.page == UINT64_MAX && usedCount <= used.size()) {
+            if (usedCount < used.size()) used[usedCount] = uint16_t(index | (forWrite ? 0x8000 : 0));
+            ++usedCount; // one past the list's size: no longer known, everything is cleared
+        }
+        entry = {page, base};
+    }
+    void clear() {
+        if (usedCount > used.size()) {
+            read = {};
+            write = {};
+        } else {
+            for (unsigned i = 0; i < usedCount; ++i) ((used[i] & 0x8000) ? write : read)[used[i] & 0x7fff] = {};
+        }
+        usedCount = 0;
+    }
 };
 
 class GuestSpace;
@@ -79,5 +107,11 @@ FastInstruction decodeFast(uint32_t word);
 // memory, pc and the count of retired instructions; a fault as Machine::fault leaves it. With
 // windows, memory in them is reached directly, and windows are added as they are found.
 void executeFast(Machine& machine, const FastInstruction& instruction, MemoryWindows* windows = nullptr);
+// Runs the decoded instructions from cpu.pc on, as executeFast runs one, for as long as pc stays within
+// `start` to `end` (immutable code at `base` in host memory), at most `budget` of them. Ends before
+// an instruction that has no decoded form and after one that stops the CPU (a fault). Returns how
+// many ran. The loop the runtime has for code without a translation calls this for the stretches
+// where nothing else has to be looked at between two instructions.
+uint64_t executeFastRun(Machine& machine, MemoryWindows& windows, uint64_t start, uint64_t end, const uint8_t* base, uint64_t budget);
 
 } // namespace nestvane
