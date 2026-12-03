@@ -1,0 +1,23 @@
+# The load probe (experiments/load-probe/run.sh): DEVELOPMENT_TEAM comes from LOADPROBE_TEAM.
+name: LoadProbe
+options: {bundleIdPrefix: dev.nestvane.loadprobe}
+settings:
+  DEVELOPMENT_TEAM: ${LOADPROBE_TEAM}
+  CODE_SIGN_STYLE: Automatic
+  CLANG_CXX_LANGUAGE_STANDARD: c++20
+  GCC_OPTIMIZATION_LEVEL: "2"
+targets:
+  Probe:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources: [Probe]
+    info:
+      path: Probe/Info.plist
+      properties:
+        UILaunchScreen: {}
+        CFBundleDisplayName: LoadProbe
+        UIApplicationSceneManifest: {UIApplicationSupportsMultipleScenes: false}
+    settings:
+      TARGETED_DEVICE_FAMILY: "1,2"
+      OTHER_LDFLAGS: "-framework UIKit -framework Foundation"
