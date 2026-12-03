@@ -1434,9 +1434,10 @@ ThreadedHandler threadedFused(const FastInstruction& f, const FastInstruction& b
     return nullptr;
 }
 
-// For the statistics: rows made, rows run, instructions run in rows, calls that ran none, and calls
-// that went on one instruction at a time because the budget was less than a row.
-std::array<std::atomic<uint64_t>, 5> threadedCounts{};
+// For the statistics: rows made, rows run, instructions run in rows, calls that ran none, calls that
+// went on one instruction at a time because the budget was less than a row, and instructions run one
+// at a time where no row was made yet.
+std::array<std::atomic<uint64_t>, 6> threadedCounts{};
 inline void countThreaded(unsigned which, uint64_t by = 1) {
     threadedCounts[which].store(threadedCounts[which].load(std::memory_order_relaxed) + by, std::memory_order_relaxed);
 }
@@ -1449,8 +1450,11 @@ struct ThreadedRows {
     static constexpr unsigned most = threadedMost;
     struct Row {
         uint64_t pc = UINT64_MAX;
-        uint32_t first = 0, count = 0; // count 0: the word at pc has no decoded form
-        uint64_t checked = 0;          // the epoch in which the words were last compared
+        uint32_t first = 0;
+        uint16_t count = 0;   // 0: the word at pc has no decoded form, or no row has been made yet
+        uint16_t arrived = 0; // times the place was come to before a row was made of it; `made` after
+        uint64_t checked = 0; // the epoch in which the words were last compared
+        static constexpr uint16_t made = UINT16_MAX;
     };
     // Goes up when what was checked no longer holds: for every call on the main loop (other code may
     // be at the addresses), every so many instructions on a worker, and when the pool starts anew.
@@ -1468,7 +1472,7 @@ struct ThreadedRows {
     // Whether the row is for these bytes.
     bool same(const Row& row, const uint8_t* bytes) const {
         const ThreadedOp* op = pool.get() + row.first;
-        for (unsigned i = 0; i < std::max(row.count, 1u); ++i) {
+        for (unsigned i = 0; i < std::max<unsigned>(row.count, 1); ++i) {
             uint32_t word;
             std::memcpy(&word, bytes + i * 4, sizeof(word));
             if (word != op[i].word) return false;
@@ -1485,6 +1489,7 @@ struct ThreadedRows {
         row.pc = pc;
         row.first = uint32_t(used);
         row.count = 0;
+        row.arrived = Row::made;
         ThreadedOp* const op = pool.get() + used;
         uint32_t word = 0;
         bool branched = false;
@@ -1494,12 +1499,12 @@ struct ThreadedRows {
             if (entry.word != word) entry = {word, decodeFast(word)};
             const auto& instruction = entry.instruction;
             if (instruction.kind == FastInstruction::none) break;
-            op[row.count] = {threadedHandler<Memory>(instruction), pc + row.count * 4, instruction, word, row.count};
+            op[row.count] = {threadedHandler<Memory>(instruction), pc + row.count * 4, instruction, word, uint32_t(row.count)};
             ++row.count;
             word = 0;
             if (endsRow(instruction.kind)) { branched = true; break; }
         }
-        op[row.count] = {branched ? threadedEnd<true> : threadedEnd<false>, pc + row.count * 4, {}, row.count ? 0 : word, row.count};
+        op[row.count] = {branched ? threadedEnd<true> : threadedEnd<false>, pc + row.count * 4, {}, row.count ? 0 : word, uint32_t(row.count)};
         new (static_cast<void*>(op + row.count + 1)) ThreadedLinks;
         if (branched && row.count >= 2) {
             if (const auto fused = threadedFused(op[row.count - 2].f, op[row.count - 1].f)) op[row.count - 2].handler = fused;
@@ -1527,6 +1532,12 @@ __attribute__((preserve_none)) void threadedSeek(const ThreadedOp* last, CPU* cp
     run->last = last;
 }
 
+// A row is made of a place the third time it is come to (NESTVANE_ROW_WARM: another number; 1, at once).
+unsigned rowWarm() {
+    const char* const text = std::getenv("NESTVANE_ROW_WARM");
+    return text && std::atoi(text) > 0 ? unsigned(std::atoi(text)) : 3U;
+}
+
 } // namespace
 
 void executeFast(Machine& machine, const FastInstruction& instruction, MemoryWindows* windows) {
@@ -1550,6 +1561,7 @@ uint64_t executeFastRun(Machine& machine, MemoryWindows& windows, uint64_t start
     // NESTVANE_NO_THREADED=1: one instruction at a time, as before.
     static const bool threaded = !std::getenv("NESTVANE_NO_THREADED");
     static ThreadedRows table(threaded ? 1 << 14 : 0, threaded ? 1 << 17 : 0);
+    static const unsigned warm = rowWarm();
     ++table.epoch;
     while (threaded && ran < budget) {
         const uint64_t pc = cpu.pc;
@@ -1558,11 +1570,42 @@ uint64_t executeFastRun(Machine& machine, MemoryWindows& windows, uint64_t start
         auto& row = table.at(pc);
         const size_t room = std::min<uint64_t>((end - pc) / 4, ThreadedRows::most);
         if (row.pc == pc && row.checked == table.epoch) [[likely]] {
-        } else if (row.pc != pc || row.count > room || !table.same(row, code)) {
-            table.make<MachineMemory>(row, pc, code, room);
-            row.checked = table.epoch;
-            countThreaded(0);
         } else {
+            if (row.pc != pc) row = {pc, 0, 0, 0, 0};
+            if (row.arrived != ThreadedRows::Row::made && ++row.arrived < warm) {
+                // Not come to often enough to be worth a row (making one costs what running it some
+                // dozens of times does, and most code of a start runs once or twice): one at a time,
+                // to past the next branch.
+                uint64_t stretch = 0;
+                bool none = false;
+                while (ran < budget && stretch < ThreadedRows::most) {
+                    const uint64_t at = cpu.pc;
+                    if (at - start >= end - start || (at & 3)) break;
+                    uint32_t word;
+                    std::memcpy(&word, base + (at - start), sizeof(word));
+                    auto& entry = cache[(at >> 2) & (slots - 1)];
+                    if (entry.word != word) [[unlikely]] {
+                        entry.word = word;
+                        entry.instruction = decodeFast(word);
+                    }
+                    if (entry.instruction.kind == FastInstruction::none) { none = true; break; }
+                    runFast(cpu, memory, entry.instruction);
+                    ++ran;
+                    ++stretch;
+                    if (cpu.stop != Stop::running) return ran;
+                    if (endsRow(entry.instruction.kind)) break;
+                }
+                countThreaded(5, stretch);
+                if (none || !stretch) {
+                    if (!ran) countThreaded(3);
+                    return ran;
+                }
+                continue;
+            }
+            if (row.arrived != ThreadedRows::Row::made || row.count > room || !table.same(row, code)) {
+                table.make<MachineMemory>(row, pc, code, room);
+                countThreaded(0);
+            }
             row.checked = table.epoch;
         }
         if (!row.count) {
@@ -1633,7 +1676,8 @@ std::string interpreterStops() {
            ", run " + std::to_string(threadedCounts[1].load(std::memory_order_relaxed)) + ", instructions in them " +
            std::to_string(threadedCounts[2].load(std::memory_order_relaxed)) + ", calls with none " +
            std::to_string(threadedCounts[3].load(std::memory_order_relaxed)) + ", budget under a row " +
-           std::to_string(threadedCounts[4].load(std::memory_order_relaxed)) + ";";
+           std::to_string(threadedCounts[4].load(std::memory_order_relaxed)) + ", instructions before a row " +
+           std::to_string(threadedCounts[5].load(std::memory_order_relaxed)) + ";";
     out += " commonest words not decoded (top 12 bits):";
     char buffer[32];
     for (unsigned i = 0; i < 10 && words[i].first; ++i) {
@@ -1686,9 +1730,61 @@ uint64_t interpretInSpace(CPU& cpu, const GuestSpace& space, const SpaceCode& co
     // what was fetched. NESTVANE_NO_THREADED=1: one instruction at a time, as before.
     static const bool threaded = !std::getenv("NESTVANE_NO_THREADED");
     thread_local ThreadedRows table(threaded ? 1 << 12 : 0, threaded ? 1 << 15 : 0);
+    static const unsigned warm = rowWarm();
     uint64_t stopCheck = 0;
     unsigned checks = 0;
     bool ended = false;
+    // One instruction of the code, one at a time; false where the run ends (`reason` says why).
+    const auto one = [&](bool& branched) -> bool {
+        const uint64_t pc = cpu.pc;
+        if (pc - code.start >= code.end - code.start || (pc & 3)) { reason = 0; return false; }
+        // Code the JIT translated (or may) runs natively: the main loop takes the thread back for it.
+        if (space.jitCode(pc)) { reason = 0; return false; }
+        uint32_t word;
+        if (code.base) {
+            std::memcpy(&word, code.base + (pc - code.start), sizeof(word));
+        } else {
+            if (pc - pageStart >= pageEnd - pageStart) {
+                const auto* bytes = memory.at(pc, sizeof(word), GuestSpace::read);
+                if (!bytes) { reason = 2; return false; }
+                pageStart = pc & ~(GuestSpace::page - 1);
+                pageEnd = pageStart + GuestSpace::page;
+                pageBytes = bytes - (pc - pageStart);
+            }
+            std::memcpy(&word, pageBytes + (pc - pageStart), sizeof(word));
+        }
+        auto& entry = cache[((word ^ (word >> 16)) * 0x9e3779b9U) >> 20];
+        if (entry.word != word) {
+            entry.word = word;
+            entry.instruction = decodeFast(word);
+        }
+        const auto& f = entry.instruction;
+        if (f.kind == FastInstruction::none) {
+            reason = 1;
+            stopWords[word >> 20].fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        state.first = state.second = 32;
+        if (f.kind == FastInstruction::loadStorePair || f.kind == FastInstruction::vectorPair) {
+            // Both halves have to be there before either is done: a pair that stopped half way would
+            // run again whole on the main loop.
+            const uint64_t base = f.rn < 31 ? cpu.x[f.rn] : cpu.sp;
+            const uint64_t address = f.writeback == 1 ? base : base + uint64_t(f.immediate);
+            const int access = f.op ? GuestSpace::read : GuestSpace::write;
+            if (!memory.at(address, f.size, access) || !memory.at(address + f.size, f.size, access)) { reason = 3; return false; }
+            if (f.op && f.kind == FastInstruction::loadStorePair) {
+                state.first = f.rd;
+                state.firstValue = f.rd < 31 ? cpu.x[f.rd] : 0;
+                state.second = f.ra;
+                state.secondValue = f.ra < 31 ? cpu.x[f.ra] : 0;
+            }
+        }
+        runFast(cpu, memory, f);
+        if (memory.failed) { reason = 2; return false; }
+        ++state.ran;
+        branched = endsRow(f.kind);
+        return true;
+    };
     while (threaded && state.ran < budget) {
         if (state.ran >= stopCheck) {
             if (stop.load(std::memory_order_relaxed)) { ended = true; break; }
@@ -1714,7 +1810,16 @@ uint64_t interpretInSpace(CPU& cpu, const GuestSpace& space, const SpaceCode& co
         auto& row = table.at(pc);
         const size_t room = std::min<uint64_t>({(code.end - pc) / 4, (4096 - (pc & 4095)) / 4, ThreadedRows::most});
         if (row.pc != pc || row.checked != table.epoch) {
-            if (row.pc != pc || row.count > room || !table.same(row, bytes)) table.make<SpaceMemory>(row, pc, bytes, room);
+            if (row.pc != pc) row = {pc, 0, 0, 0, 0};
+            if (row.arrived != ThreadedRows::Row::made && ++row.arrived < warm) {
+                // Not come to often enough for a row: one at a time, to past the next branch.
+                bool branched = false, went = true;
+                for (unsigned stretch = 0; state.ran < budget && stretch < ThreadedRows::most && !branched; ++stretch)
+                    if (!(went = one(branched))) break;
+                if (!went) { ended = true; break; }
+                continue;
+            }
+            if (row.arrived != ThreadedRows::Row::made || row.count > room || !table.same(row, bytes)) table.make<SpaceMemory>(row, pc, bytes, room);
             row.checked = table.epoch;
         }
         const ThreadedOp* const ops = table.ops(row);
@@ -1740,52 +1845,8 @@ uint64_t interpretInSpace(CPU& cpu, const GuestSpace& space, const SpaceCode& co
     }
     while (!ended && state.ran < budget) {
         if (!(state.ran & 1023) && stop.load(std::memory_order_relaxed)) break;
-        const uint64_t pc = cpu.pc;
-        if (pc - code.start >= code.end - code.start || (pc & 3)) { reason = 0; break; }
-        // Code the JIT translated (or may) runs natively: the main loop takes the thread back for it.
-        if (space.jitCode(pc)) { reason = 0; break; }
-        uint32_t word;
-        if (code.base) {
-            std::memcpy(&word, code.base + (pc - code.start), sizeof(word));
-        } else {
-            if (pc - pageStart >= pageEnd - pageStart) {
-                const auto* bytes = memory.at(pc, sizeof(word), GuestSpace::read);
-                if (!bytes) { reason = 2; break; }
-                pageStart = pc & ~(GuestSpace::page - 1);
-                pageEnd = pageStart + GuestSpace::page;
-                pageBytes = bytes - (pc - pageStart);
-            }
-            std::memcpy(&word, pageBytes + (pc - pageStart), sizeof(word));
-        }
-        auto& entry = cache[((word ^ (word >> 16)) * 0x9e3779b9U) >> 20];
-        if (entry.word != word) {
-            entry.word = word;
-            entry.instruction = decodeFast(word);
-        }
-        const auto& f = entry.instruction;
-        if (f.kind == FastInstruction::none) {
-            reason = 1;
-            stopWords[word >> 20].fetch_add(1, std::memory_order_relaxed);
-            break;
-        }
-        state.first = state.second = 32;
-        if (f.kind == FastInstruction::loadStorePair || f.kind == FastInstruction::vectorPair) {
-            // Both halves have to be there before either is done: a pair that stopped half way would
-            // run again whole on the main loop.
-            const uint64_t base = f.rn < 31 ? cpu.x[f.rn] : cpu.sp;
-            const uint64_t address = f.writeback == 1 ? base : base + uint64_t(f.immediate);
-            const int access = f.op ? GuestSpace::read : GuestSpace::write;
-            if (!memory.at(address, f.size, access) || !memory.at(address + f.size, f.size, access)) { reason = 3; break; }
-            if (f.op && f.kind == FastInstruction::loadStorePair) {
-                state.first = f.rd;
-                state.firstValue = f.rd < 31 ? cpu.x[f.rd] : 0;
-                state.second = f.ra;
-                state.secondValue = f.ra < 31 ? cpu.x[f.ra] : 0;
-            }
-        }
-        runFast(cpu, memory, f);
-        if (memory.failed) { reason = 2; break; }
-        ++state.ran;
+        bool branched;
+        if (!one(branched)) break;
     }
     faultJump = nullptr;
     stopReasons[reason].fetch_add(1, std::memory_order_relaxed);

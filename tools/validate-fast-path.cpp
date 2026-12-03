@@ -74,6 +74,7 @@ Machine makeMachine(uint32_t word, const std::vector<uint8_t>& code, const std::
 } // namespace
 
 int main(int argc, char** argv) {
+    setenv("NESTVANE_ROW_WARM", "1", 1); // rows at once: each instruction is come to only twice here
     const unsigned rounds = argc > 1 ? unsigned(std::atoi(argv[1])) : 4000;
     std::mt19937_64 random(20261124);
     std::vector<uint8_t> code(codeSize), data(dataSize);

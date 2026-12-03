@@ -3,7 +3,11 @@
 // interpreter with the loop the runtime uses for such code (runtime/DynamicProbe.cpp). The results
 // have to agree. Prints the time of each and the interpreter's instructions a second.
 //
-//   tools/bench-interpreter.sh [scale]
+//   tools/bench-interpreter.sh [scale] [add | mix]
+//
+// With `add` or `mix`, one of the two loops of tools/interpreter-loops.S instead (scale times 100 000
+// rounds), and how many of the processor's cycles an instruction took: a cycle is taken from the
+// additions run natively, which need one each.
 #include "AArch64.hpp"
 #include "FastPath.hpp"
 #include "GuestSpace.hpp"
@@ -13,16 +17,34 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 using namespace nestvane;
 
 extern "C" int64_t interpreter_bench(uint8_t* buffer, int64_t scale);
+extern "C" int64_t interpreter_loop_add(uint8_t* buffer, int64_t rounds);
+extern "C" int64_t interpreter_loop_mix(uint8_t* buffer, int64_t rounds);
 extern const uint8_t benchStart __asm("section$start$__TEXT$__bench");
 extern const uint8_t benchEnd __asm("section$end$__TEXT$__bench");
 
 int main(int argc, char** argv) {
-    const int64_t scale = argc > 1 ? std::atoll(argv[1]) : 20;
+    const std::string which = argc > 2 ? argv[2] : "";
+    const bool loop = which == "add" || which == "mix";
+    const auto interpreter_bench = which == "add" ? interpreter_loop_add : which == "mix" ? interpreter_loop_mix : ::interpreter_bench;
+    const int64_t scale = (argc > 1 ? std::atoll(argv[1]) : 20) * (loop ? 100000 : 1);
+    // A cycle of this processor: sixteen additions that each need the one before take sixteen.
+    double cycle = 0;
+    if (loop) {
+        std::vector<uint8_t> unused(1 << 16);
+        constexpr int64_t rounds = 20'000'000;
+        for (int i = 0; i < 3; ++i) {
+            const auto from = std::chrono::steady_clock::now();
+            interpreter_loop_add(unused.data(), rounds);
+            const double each = std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count() / (16.0 * rounds);
+            if (!cycle || each < cycle) cycle = each;
+        }
+    }
     constexpr uint64_t bufferAddress = 0x1000'0000, bufferSize = 1 << 20, returnAddress = 0xdead'0000;
     constexpr unsigned execute = 1, write = 2, read = 4;
 
@@ -53,7 +75,7 @@ int main(int argc, char** argv) {
         machine.insertSegment(std::move(memory));
     }
     auto& cpu = machine.cpu;
-    cpu.pc = reinterpret_cast<uint64_t>(&interpreter_bench);
+    cpu.pc = reinterpret_cast<uint64_t>(interpreter_bench);
     cpu.x[0] = bufferAddress;
     cpu.x[1] = uint64_t(scale);
     cpu.x[30] = returnAddress;
@@ -109,6 +131,9 @@ int main(int argc, char** argv) {
     std::printf("native %.3f s, interpreted %.3f s (%.0fx), %llu instructions, %.1f million a second\n",
                 nativeTime, interpretedTime, interpretedTime / nativeTime, (unsigned long long)cpu.retired,
                 double(cpu.retired) / interpretedTime / 1e6);
+    if (loop)
+        std::printf("  %.1f%% of native, %.2f cycles an instruction (natively %.2f; a cycle is %.3f ns)\n", 100 * nativeTime / interpretedTime,
+                    interpretedTime / double(cpu.retired) / cycle, nativeTime / double(cpu.retired) / cycle, cycle * 1e9);
     if (result != expected) {
         std::printf("FAIL: result %lld, expected %lld\n", (long long)result, (long long)expected);
         return 1;
@@ -124,7 +149,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     CPU worker;
-    worker.pc = reinterpret_cast<uint64_t>(&interpreter_bench);
+    worker.pc = reinterpret_cast<uint64_t>(interpreter_bench);
     worker.x[0] = guestBuffer;
     worker.x[1] = uint64_t(scale);
     worker.x[30] = returnAddress;
@@ -156,6 +181,8 @@ int main(int argc, char** argv) {
     const auto workerTime = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     std::printf("on a worker's terms %.3f s, %llu instructions, %.1f million a second\n", workerTime,
                 (unsigned long long)ran, double(ran) / workerTime / 1e6);
+    if (loop)
+        std::printf("  %.1f%% of native, %.2f cycles an instruction\n", 100 * nativeTime / workerTime, workerTime / double(ran) / cycle);
     if (int64_t(worker.x[0]) != expected) {
         std::printf("FAIL: worker result %lld, expected %lld\n", (long long)worker.x[0], (long long)expected);
         return 1;
