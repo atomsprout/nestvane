@@ -16,6 +16,7 @@ Library/Translations on that device; it is used from the next start of the app.
 import concurrent.futures
 import importlib.util
 import os
+import struct
 import subprocess
 import sys
 
@@ -33,6 +34,31 @@ def option(name, default=None):
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
 
 
+def program_headers(path):
+    data = open(path, "rb").read(1 << 16)
+    offset, = struct.unpack_from("<Q", data, 32)
+    size, count = struct.unpack_from("<HH", data, 54)
+    # type, flags, offset, address, physical, file size, memory size, alignment
+    return [struct.unpack_from("<IIQQQQQQ", data, offset + index * size) for index in range(count)]
+
+
+def needs_compat(path):
+    return any(header[0] == 1 and 1 < header[7] < 0x4000 for header in program_headers(path))
+
+
+def compat_shift(path):
+    """How far above the page it reserved the linker puts a file it loads for 16 KiB app compatibility
+    (bionic's linker_phdr_16kib_compat.cpp): far enough for the end of the RELRO segment, or the start
+    of the first writable segment where there is none, to land on a 16 KiB boundary."""
+    headers = program_headers(path)
+    writable = [header for header in headers if header[0] == 1 and header[1] & 6 == 6]
+    relro = [header for header in headers if header[0] == 0x6474e552]
+    if not writable or len(relro) > 1 or (relro and relro[0][3] != writable[0][3]):
+        return 0
+    boundary = (relro[0][3] + relro[0][6] + 0xfff) & ~0xfff if relro else writable[0][3] & ~0xfff
+    return -boundary % 0x4000
+
+
 def main():
     values = {option(name) for name in ("--identity", "--first-base", "--device")}
     arguments = [argument for index, argument in enumerate(sys.argv[1:], 1)
@@ -44,14 +70,19 @@ def main():
     os.makedirs(objects, exist_ok=True)
     base = int(option("--first-base", "0xf0000000"), 16)
     jobs, modules = [], []
+    # An app with a library laid out for 4 KiB pages has all its libraries loaded for 16 KiB app
+    # compatibility: read into memory a little above the address the linker reserved (compat_shift).
+    # The translation is made for where the code then is; the kernel layer gives the linker the page.
+    compat = "--no-compat" not in sys.argv and any(needs_compat(path) for path in files)
     for path in files:
         size = build.load_size(path)
         if size is None:
             sys.exit("%s is not an arm64 ELF file with code" % path)
         key = build.content_key(path)
-        symbol = "e%016x_%x" % (key, base)
-        jobs.append((symbol, path, base))
-        modules.append((key, os.path.getsize(path), symbol, base, os.path.basename(path)))
+        start = base + (compat_shift(path) if compat else 0)
+        symbol = "e%016x_%x" % (key, start)
+        jobs.append((symbol, path, start))
+        modules.append((key, os.path.getsize(path), symbol, start, os.path.basename(path)))
         # Like the prelinked modules: 256 KiB units (bionic's CFI shadow) and a guard after each.
         base += (size + 0x10000 + 0x3FFFF) & ~0x3FFFF
     if base > LIMIT:

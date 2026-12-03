@@ -1478,6 +1478,40 @@ const native::Module* ProbeLinux::translationFor(const Descriptor& fd, std::span
     return module && (!fd.temporary || native::isExtra(*module)) ? module : nullptr;
 }
 
+// Where the writable part of an ELF file begins when the linker loads it for 16 KiB app compatibility
+// (bionic's linker_phdr_16kib_compat.cpp): the end of its RELRO segment, which must begin the first
+// writable segment, or that segment's start, in 4 KiB pages. The linker moves the whole file up by
+// less than a page so that this lands on a page boundary. 0 when the file cannot be loaded that way.
+static uint64_t compatBoundary(std::span<const uint8_t> file) {
+    if (file.size() < 64) return 0;
+    uint64_t headers;
+    uint16_t entrySize, count;
+    std::memcpy(&headers, file.data() + 32, 8);
+    std::memcpy(&entrySize, file.data() + 54, 2);
+    std::memcpy(&count, file.data() + 56, 2);
+    if (entrySize < 56 || headers > file.size() || uint64_t{entrySize} * count > file.size() - headers) return 0;
+    uint64_t firstWritable = UINT64_MAX, relroStart = UINT64_MAX, relroSize = 0;
+    for (unsigned index = 0; index < count; ++index) {
+        const uint8_t* entry = file.data() + headers + index * entrySize;
+        uint32_t type, flags;
+        uint64_t address, size;
+        std::memcpy(&type, entry, 4);
+        std::memcpy(&flags, entry + 4, 4);
+        std::memcpy(&address, entry + 16, 8);
+        std::memcpy(&size, entry + 40, 8);
+        if (type == 1 && (flags & 6) == 6 && firstWritable == UINT64_MAX) firstWritable = address;
+        if (type == 0x6474e552) {
+            if (relroStart != UINT64_MAX) return 0;
+            relroStart = address;
+            relroSize = size;
+        }
+    }
+    if (firstWritable == UINT64_MAX || firstWritable >= (1ULL << 32) || relroSize >= (1ULL << 32)) return 0;
+    if (relroStart == UINT64_MAX) return firstWritable & ~uint64_t{0xfff};
+    if (relroStart != firstWritable) return 0;
+    return (relroStart + relroSize + 0xfff) & ~uint64_t{0xfff};
+}
+
 void ProbeLinux::notePrelink(Machine& machine, const Descriptor& fd, uint64_t status) {
     if (fd.node != Node::regular && !(fd.node == Node::temporary && fd.temporary)) return;
     std::array<uint64_t, 3> record{};
@@ -1524,11 +1558,15 @@ void ProbeLinux::notePrelink(Machine& machine, const Descriptor& fd, uint64_t st
         std::fprintf(stderr, "[native] prelink %s (device %llu inode %llu) at 0x%llx in pid %llu\n", fd.path.c_str(),
                      static_cast<unsigned long long>(record[0]), static_cast<unsigned long long>(record[1]),
                      static_cast<unsigned long long>(module->base), static_cast<unsigned long long>(processId()));
-    record[2] = module->base;
+    // A translation made for the file as the linker loads it for 16 KiB app compatibility is for an
+    // address a little above the page the linker reserves (tools/translate-extra.py): the linker is
+    // given the page.
+    record[2] = module->base & ~(pageSize - 1);
     if (machine.write(prelink.table + prelink.files.size() * 24, {reinterpret_cast<const uint8_t*>(record.data()), 24})) {
         prelink.files.push_back(identity);
         prelink.keys.push_back(module->key);
         prelink.addresses.push_back(module->base);
+        prelink.boundaries.push_back(compatBoundary(contents));
         prelink.used.push_back(module->base);
     }
 }
@@ -6590,7 +6628,7 @@ uint64_t ProbeLinux::map(Machine& machine) {
                 const native::Module* next = nullptr;
                 for (unsigned copy = 0; (next = translationFor(fd, contents, copy)); ++copy)
                     if (std::find(prelink.used.begin(), prelink.used.end(), next->base) == prelink.used.end()) break;
-                if (next && machine.store64(prelink.table + (record - prelink.addresses.begin()) * 24 + 16, next->base)) {
+                if (next && machine.store64(prelink.table + (record - prelink.addresses.begin()) * 24 + 16, next->base & ~(pageSize - 1))) {
                     *record = next->base;
                     prelink.used.push_back(next->base);
                 }
@@ -8969,8 +9007,12 @@ bool ProbeLinux::endCachedApp(int minimumAdjustment, std::string_view reason) {
 // SIGALRM and SIGTERM end the process, and SIGCHLD, SIGURG and SIGWINCH, which Linux ignores by default,
 // do nothing, nor does SIGCONT, as no process is ever stopped here.
 bool ProbeLinux::catchableSignal(uint32_t signal) {
-    return signal == 1 || signal == 2 || signal == 10 || signal == 12 || signal == 13 || signal == 14 ||
-           signal == 15 || signal == 17 || signal == 18 || signal == 23 || signal == 28;
+    // Every signal kill can send whose default action ends the process or is ignored. Not the ones
+    // that stop it (19 to 22), SIGKILL and SIGQUIT (kill deals with those itself) or real-time signals.
+    // Up to 2.0 the list had no signal that ends a process with a core dump: Bugly's crash reporter
+    // sends its own process SIGABRT with kill after writing its report (WeChat Read), which stopped
+    // the process for good instead of ending it.
+    return signal >= 1 && signal <= 31 && signal != 3 && signal != 9 && !(signal >= 19 && signal <= 22);
 }
 
 // Leaves in `victims` only the processes the signal ends. False when a process would have to keep the
@@ -8992,20 +9034,38 @@ bool ProbeLinux::handOverSignal(std::map<uint64_t, std::shared_ptr<Process>>& vi
                 return false;
             continue;
         }
-        const auto chosen = std::find_if(threads.begin(), threads.end(), [&](const auto& item) {
+        auto chosen = std::find_if(threads.begin(), threads.end(), [&](const auto& item) {
             const auto& task = item.second;
             return open(task) && (task.wait == Wait::none || task.wait == Wait::poll || task.wait == Wait::futex ||
                                   task.wait == Wait::signal || task.wait == Wait::signalSuspend ||
                                   task.wait == Wait::sleep);
         });
-        if (chosen == threads.end()) return false;
+        // No thread that can be turned to the handler at once. One that computes on a worker is called
+        // back for it, as tgkill does. Failing that the signal waits with a thread that lets it through
+        // and is handled when that thread runs again, or with any thread until one lets it through:
+        // late, where Linux would interrupt the wait, but the sender goes on. Up to 2.0 the sender was
+        // stopped for good ("system call 129 not implemented": a shell sending its group SIGCONT).
+        bool later = false;
+        if (chosen == threads.end()) {
+            later = true;
+            const auto first = [&](auto&& wanted) {
+                return std::find_if(threads.begin(), threads.end(), [&](const auto& item) { return wanted(item.second); });
+            };
+            chosen = first([&](const Thread& task) { return open(task) && task.wait == Wait::native; });
+            if (chosen == threads.end()) chosen = first(open);
+            if (chosen == threads.end())
+                chosen = first([&](const Thread& task) { return task.process == victim && task.wait != Wait::exited; });
+            if (chosen == threads.end()) return false;
+        }
         auto& target = chosen->second;
         std::array<uint32_t, 32> info{};
         info[0] = signal;
         info[4] = uint32_t(processId()); // SI_USER
         info[5] = current->process->userIds[0];
         if (!target.pendingSignals.contains(signal)) target.pendingSignals.emplace(signal, info);
-        if (target.wait == Wait::signal && (target.signalWaitMask & mask)) {
+        if (later) {
+            if (target.wait == Wait::native && !(target.signalMask & mask)) native::recall(target.nativeTicket, false);
+        } else if (target.wait == Wait::signal && (target.signalWaitMask & mask)) {
             target.wait = Wait::none;
             target.deadline.reset();
         } else if (target.wait != Wait::none) {
@@ -14370,8 +14430,30 @@ bool ProbeLinux::syscall(Machine& machine) {
             // it then has to make executable. Here every app is loaded that way when it has to be
             // (bionic.linker.16kb.app_compat.enabled), and zygote does not know. Guest code that
             // gains execute permission is interpreted, never run by the processor directly.
+        {
+            const uint64_t start = x[0], length = x[1], protection = x[2];
             x[0] = protect(machine, x[0], x[1], x[2], memoryLimit, false, anonymousBudget);
+            // A library laid out for 4 KiB pages is not mapped from its file: the linker reads it into
+            // memory at the address it reserved, moved up by less than a page so that its writable part
+            // begins on a page boundary, and then makes everything below that executable (16 KiB app
+            // compatibility). Where the address is the one a translation of the file was made for (the
+            // linker got the page from the prelink table for this file, and nobody else is given it; the
+            // length says it moved the file as the translation expects), the translation is used from
+            // now on. Without this, such a library's translation was never in use: every return into it
+            // left native code (a million times in 75 s of WeChat Read, all of whose libraries are loaded
+            // this way).
+            if (!x[0] && (protection & 4) && machine.space && native::enabled() && !machine.space->interpreted() &&
+                machine.space->inLinker(machine.cpu.pc) && start < native::foreignLow && length <= native::foreignLow - start) {
+                const auto& prelink = machine.space->prelink;
+                for (size_t slot = 0; slot < prelink.addresses.size() && slot < prelink.boundaries.size(); ++slot) {
+                    const uint64_t base = prelink.addresses[slot], boundary = prelink.boundaries[slot];
+                    if (!boundary || (base & ~(pageSize - 1)) != start || base - start + boundary != length) continue;
+                    const auto* module = native::moduleAtBase(base);
+                    if (module && native::activate(*module)) machine.space->addCode(module->info[0], module->info[1]);
+                }
+            }
             break;
+        }
         case 227: { // msync
             const auto length = x[1] <= maxReservation ? pageAlignedLength(x[1]) : UINT64_MAX;
             if (x[0] % pageSize || (x[2] & ~uint64_t{7}) || (x[2] & 5) == 5 ||

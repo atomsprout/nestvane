@@ -57,6 +57,8 @@ int main(int argc, char** argv) {
     started = std::chrono::steady_clock::now();
     uint64_t windowStart = 0, windowEnd = 0;
     const uint8_t* window = nullptr;
+    const bool noWindows = std::getenv("NESTVANE_BENCH_NO_WINDOWS");
+    MemoryWindows dataWindows;  // as the runtime's loop has them between two system calls
     while (cpu.pc != returnAddress) {
         const uint8_t* bytes;
         if (cpu.pc - windowStart < windowEnd - windowStart && !(cpu.pc & 3)) bytes = window + (cpu.pc - windowStart);
@@ -71,7 +73,7 @@ int main(int argc, char** argv) {
             entry.instruction = slow ? FastInstruction{} : decodeFast(word);
         }
         if (entry.instruction.kind != FastInstruction::none) {
-            executeFast(machine, entry.instruction);
+            executeFast(machine, entry.instruction, slow || noWindows ? nullptr : &dataWindows);
         } else if (!executeStartupInstruction(machine, word)) {
             std::printf("FAIL: the interpreter does not have %08x at 0x%llx\n", word, (unsigned long long)cpu.pc);
             return 1;

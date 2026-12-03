@@ -392,6 +392,12 @@ struct Counters {
     std::array<FaultPc, 512> faultPcs{};
     // A few examples of faults at no guest memory: guest pc, the instruction, the host address.
     std::array<std::array<uint64_t, 3>, 8> strayExamples{};
+    // Where indirect branches that left translated code this way were going, by 64 MiB: code that
+    // has no translation (a library stored inside an APK, an app's own).
+    std::array<std::array<uint64_t, 2>, 64> strayTargets{};
+    // Look-ups above the image's modules that found no page of the table: target, why, how often.
+    struct NoPage { uint64_t target = 0, count = 0; int why = 0; const char* name = ""; };
+    std::array<NoPage, 12> noPage{};
     // Faults at no guest memory, looked at again with the tag taken off: pc, fault address, where
     // (GuestSpace::locate), its guest address, that guest address's host address now, the base
     // register's value, x28, the table's offset for the base register's chunk, and how many.
@@ -866,6 +872,12 @@ std::vector<std::pair<uint64_t, uint64_t>> tablePlanCode() {
     return code;
 }
 
+const Module* moduleAtBase(uint64_t base) {
+    for (const auto& loaded : registry().modules)
+        if (loaded.module->base == base) return loaded.module;
+    return nullptr;
+}
+
 bool activate(const Module& module) {
     auto& all = registry();
     const auto found = all.byModule.find(&module);
@@ -1066,6 +1078,25 @@ Exit settle(Machine& machine, const Result& result) {
         if (result.faultAddress >= tableStart && result.faultAddress < tableStart + (all.covered - all.low) * 2) {
             const uint64_t target = all.low + (result.faultAddress - tableStart) / 2;
             if (!all.made[(target - all.low) * 2 / GuestSpace::page].load(std::memory_order_acquire) && makePage(target)) return Exit::retry;
+            if (target >= 0xf000'0000 && target < foreignLow) {
+                int why = 1;
+                const char* name = "";
+                const auto next = std::upper_bound(all.byGuest.begin(), all.byGuest.end(), target, [&](uint64_t address, size_t index) {
+                    return address < all.modules[index].module->info[0];
+                });
+                if (all.made[(target - all.low) * 2 / GuestSpace::page].load(std::memory_order_acquire)) why = 5;
+                else if (next != all.byGuest.begin()) {
+                    const Loaded& loaded = all.modules[*std::prev(next)];
+                    name = loaded.module->name;
+                    why = !loaded.active ? 3 : target >= loaded.module->info[1] ? 4 : 2;
+                }
+                for (auto& entry : counters.noPage)
+                    if (!entry.count || (entry.name == name && entry.why == why)) {
+                        if (!entry.count) entry = {target, 0, why, name};
+                        ++entry.count;
+                        break;
+                    }
+            }
             // Code without a translation, which the JIT translates for this space if it may: the look-up is
             // made again, in the space's own view of the table from now on.
             if (target - jit::windowLow < jit::windowHigh - jit::windowLow && jit::make(space, target)) return Exit::retry;
@@ -1174,6 +1205,15 @@ Exit settle(Machine& machine, const Result& result) {
                                guest < GuestSpace::size ? reinterpret_cast<uint64_t>(space.host(guest)) : 0, baseValue, cpu.x[28],
                                baseOffset, 1};
                     break;
+                }
+            }
+            if (kind == 4) {
+                uint32_t word = 0;
+                if (space.backed(guestPc)) std::memcpy(&word, space.host(guestPc), 4);
+                if ((word & 0xff9ffc1f) == 0xd61f0000) {  // br, blr, ret
+                    const uint64_t megabyte = (cpu.x[(word >> 5) & 31] & 0x00ff'ffff'ffff'ffffULL) >> 26;
+                    for (auto& target : counters.strayTargets)
+                        if (target[0] == megabyte || !target[1]) { target[0] = megabyte; ++target[1]; break; }
                 }
             }
             if (kind == 4)
@@ -1525,6 +1565,12 @@ std::string statistics() {
             if (e[0])
                 out << std::hex << " [0x" << e[0] << " 0x" << e[1] << " " << e[2] << " 0x" << e[3] << " 0x" << e[4] << " 0x" << e[5]
                     << " 0x" << e[6] << " 0x" << e[7] << std::dec << " " << e[8] << "]";
+        out << "; indirect branches out of translated code, by 64 MiB of the target:";
+        for (const auto& target : counters.strayTargets)
+            if (target[1]) out << std::hex << " 0x" << target[0] << std::dec << ":" << target[1];
+        out << "; no table page (1 no module, 2 made failed, 3 module not in use, 4 past its code, 5 page made):";
+        for (const auto& entry : counters.noPage)
+            if (entry.count) out << " " << entry.name << " why " << entry.why << std::hex << " 0x" << entry.target << std::dec << ":" << entry.count;
         out << "; at no guest memory:";
         for (const auto& example : counters.strayExamples)
             if (example[0]) out << std::hex << " pc 0x" << example[0] << " word 0x" << example[1] << " host 0x" << example[2] << std::dec << ";";

@@ -57,6 +57,8 @@ uint64_t contentKey(std::span<const uint8_t> file);
 // Whether a module is one of the translations made after the app was installed (loadExtraLibraries in
 // NativeCode.cpp), such as of an app's own libraries: only these are used for files the guest can write.
 bool isExtra(const Module& module);
+// The module whose file is loaded at this guest address (Module::base), if there is one.
+const Module* moduleAtBase(uint64_t base);
 // A translation of an ELF file, or null. Files with the same bytes can exist under several paths and
 // be loaded together, so there may be several translations, each for an address of its own: `copy`
 // counts them from 0.
