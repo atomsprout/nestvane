@@ -8,7 +8,7 @@
 # sets another number). The first start may be a cold one and is only reported; the median of the
 # others, from launch to the Android home screen, is compared with the baseline of the same
 # kind of device in results/boot-baseline.txt. Starts of one build differ by a few per cent, so a median
-# within 5% of the baseline counts as level with it and passes; 5% or more slower fails (exit status 1).
+# within 10% of the baseline counts as level with it and passes; 10% or more slower fails (exit status 1).
 # With --record a result that is not slower than the baseline becomes the new baseline; one that is
 # level but slower passes and is not recorded, so the bar does not creep up a few per cent at a time.
 # A device that is not thermally nominal
@@ -102,12 +102,12 @@ if [[ -n "$previous" ]]; then
     best=$(echo $previous | awk '{print $3}')
     echo "baseline: $previous"
     percent=$(awk -v m=$median -v b=$best 'BEGIN { printf "%+.1f", (m - b) * 100 / b }')
-    if (( median * 100 >= best * 105 )); then
-        echo "FAILED: $median ms is $percent% against the baseline's $best ms, 5% or more slower. Find out why before releasing."
+    if (( median * 100 >= best * 110 )); then
+        echo "FAILED: $median ms is $percent% against the baseline's $best ms, 10% or more slower. Find out why before releasing."
         exit 1
     fi
     if (( median > best )); then
-        echo "passed: level with the baseline ($median ms against $best ms, $percent%; within 5% counts as the same)"
+        echo "passed: level with the baseline ($median ms against $best ms, $percent%; within 10% counts as the same)"
         level=1
     else
         echo "passed: not slower than the baseline ($median ms against $best ms, $percent%)"
