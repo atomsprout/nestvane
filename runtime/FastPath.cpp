@@ -1186,9 +1186,11 @@ __attribute__((preserve_none)) void threadedLogicRegisters(const ThreadedOp* op,
     if (writes) cpu->x[rd] = result;
     [[clang::musttail]] return op[1].handler(op + 1, cpu, raw, run);
 }
-template <bool isLoad, unsigned size, unsigned registers>
+// A pair of registers loaded or stored. On a worker both halves are in one page, or the handler above
+// has it; and a load has both before it writes either register, so a host fault leaves nothing half done.
+template <class Memory, bool isLoad, unsigned size, unsigned registers>
 __attribute__((preserve_none)) void threadedPair(const ThreadedOp* op, CPU* cpu, void* raw, ThreadedRun* run) {
-    MachineMemory* const memory = static_cast<MachineMemory*>(raw);
+    Memory* const memory = static_cast<Memory*>(raw);
     const auto& f = op->f;
     const unsigned rn = f.rn, rd = f.rd, ra = f.ra, writeback = f.writeback;
     if (registers & 1) __builtin_assume(rn == 31); else __builtin_assume(rn < 31);
@@ -1196,9 +1198,19 @@ __attribute__((preserve_none)) void threadedPair(const ThreadedOp* op, CPU* cpu,
     const unsigned bits = size * 8;
     const uint64_t base = readStack(*cpu, rn);
     const uint64_t moved = base + uint64_t(f.immediate);
-    uint8_t* const at = windowIfFresh(memory->machine, *memory->windows, writeback == 1 ? base : moved, size * 2, !isLoad);
-    if (!at) [[unlikely]] {
-        [[clang::musttail]] return threadedStep<MachineMemory, FastInstruction::loadStorePair, bits, 255, true, registers>(op, cpu, raw, run);
+    uint8_t* at;
+    if constexpr (std::is_same_v<Memory, MachineMemory>) {
+        at = windowIfFresh(memory->machine, *memory->windows, writeback == 1 ? base : moved, size * 2, !isLoad);
+        if (!at) [[unlikely]] {
+            [[clang::musttail]] return threadedStep<MachineMemory, FastInstruction::loadStorePair, bits, 255, true, registers>(op, cpu, raw, run);
+        }
+    } else {
+        at = memory->at(writeback == 1 ? base : moved, size * 2, isLoad ? GuestSpace::read : GuestSpace::write);
+        cpu->pc = op->pc;
+        run->last = op;
+        if (!at) [[unlikely]] {
+            [[clang::musttail]] return threadedSpacePair<FastInstruction::loadStorePair>(op, cpu, raw, run);
+        }
     }
     if (isLoad) {
         uint64_t first = 0, second = 0;
@@ -1283,11 +1295,24 @@ __attribute__((preserve_none)) void threadedEnd(const ThreadedOp* op, CPU* cpu, 
 template <class Memory>
 ThreadedHandler threadedHandler(const FastInstruction& f) {
     constexpr bool windows = std::is_same_v<Memory, MachineMemory>;
+#define NESTVANE_PAIR(load, size) \
+    switch (registers) { \
+        case 0: return threadedPair<Memory, load, size, 0>; case 1: return threadedPair<Memory, load, size, 1>; \
+        case 2: return threadedPair<Memory, load, size, 2>; default: return threadedPair<Memory, load, size, 3>; \
+    }
+    const unsigned registers = (f.rn == 31 ? 1 : 0) | (f.rd == 31 ? 2 : 0);
+    if (f.kind == FastInstruction::loadStorePair && !f.sign && f.size * 8 == f.bits && f.ra < 32 && f.rn < 32 && f.rd < 32) {
+        if (f.op) {
+            if (f.size == 8) { NESTVANE_PAIR(true, 8) } else if (f.size == 4) { NESTVANE_PAIR(true, 4) }
+        } else {
+            if (f.size == 8) { NESTVANE_PAIR(false, 8) } else if (f.size == 4) { NESTVANE_PAIR(false, 4) }
+        }
+    }
+#undef NESTVANE_PAIR
     if (!windows && (f.kind == FastInstruction::loadStorePair || f.kind == FastInstruction::vectorPair))
         return f.kind == FastInstruction::loadStorePair ? threadedSpacePair<FastInstruction::loadStorePair> : threadedSpacePair<FastInstruction::vectorPair>;
     if (f.bits != 32 && f.bits != 64) return threadedAny<Memory>;
     const bool wide = f.bits == 64;
-    const unsigned registers = (f.rn == 31 ? 1 : 0) | (f.rd == 31 ? 2 : 0);
     if (f.rn > 31 || f.rd > 31) return threadedAny<Memory>;
 #define NESTVANE_PICK(name, v, stops) \
     switch (registers) { \
@@ -1316,11 +1341,6 @@ ThreadedHandler threadedHandler(const FastInstruction& f) {
     switch (f.size) { \
         case 1: NESTVANE_ACCESS(load, 1, mode) case 2: NESTVANE_ACCESS(load, 2, mode) \
         case 4: NESTVANE_ACCESS(load, 4, mode) case 8: NESTVANE_ACCESS(load, 8, mode) \
-    }
-#define NESTVANE_PAIR(load, size) \
-    switch (registers) { \
-        case 0: return threadedPair<load, size, 0>; case 1: return threadedPair<load, size, 1>; \
-        case 2: return threadedPair<load, size, 2>; default: return threadedPair<load, size, 3>; \
     }
     if (f.kind == FastInstruction::loadStore && !(f.op & 2) && !f.writeback) {
         if (f.op & 1) { NESTVANE_SIZES(true, 0) } else { NESTVANE_SIZES(false, 0) }
@@ -1371,16 +1391,8 @@ ThreadedHandler threadedHandler(const FastInstruction& f) {
 #undef NESTVANE_VARIANTS
 #undef NESTVANE_BOTH
     }
-    if (windows && f.kind == FastInstruction::loadStorePair && !f.sign && f.size * 8 == f.bits && f.ra < 32) {
-        if (f.op) {
-            if (f.size == 8) { NESTVANE_PAIR(true, 8) } else if (f.size == 4) { NESTVANE_PAIR(true, 4) }
-        } else {
-            if (f.size == 8) { NESTVANE_PAIR(false, 8) } else if (f.size == 4) { NESTVANE_PAIR(false, 4) }
-        }
-    }
 #undef NESTVANE_ACCESS
 #undef NESTVANE_SIZES
-#undef NESTVANE_PAIR
     switch (f.kind) {
         NESTVANE_ADD(addImmediate) NESTVANE_ADD(addShifted) NESTVANE_ADD(addExtended)
         NESTVANE_KIND(logicImmediate, false) NESTVANE_KIND(logicShifted, false)
@@ -1670,12 +1682,14 @@ uint64_t interpretInSpace(CPU& cpu, const GuestSpace& space, const SpaceCode& co
     static const bool threaded = !std::getenv("NESTVANE_NO_THREADED");
     thread_local ThreadedRows table(threaded ? 1 << 12 : 0, threaded ? 1 << 15 : 0);
     uint64_t stopCheck = 0;
+    unsigned checks = 0;
     bool ended = false;
     while (threaded && state.ran < budget) {
         if (state.ran >= stopCheck) {
             if (stop.load(std::memory_order_relaxed)) { ended = true; break; }
             stopCheck = state.ran + 1024;
-            ++table.epoch; // what rows were checked against may have changed
+            // What rows were checked against may have changed: they are compared again every 16 384.
+            if (!(checks++ & 15)) ++table.epoch;
         }
         const uint64_t pc = cpu.pc;
         if (pc - code.start >= code.end - code.start || (pc & 3) || space.jitCode(pc)) { reason = 0; ended = true; break; }
