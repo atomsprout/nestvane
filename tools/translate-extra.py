@@ -62,7 +62,8 @@ def main():
         stamp = os.path.join(objects, symbol + ".stamp")
         if os.path.exists(output) and os.path.exists(stamp):
             return job, "kept"
-        result = subprocess.run([sys.executable, build.REWRITER, *build.OPTIONS, "--base", hex(start), "--name", symbol, path, assembly],
+        # Inline stubs: an app's compiled Java code translates to more than a b reaches (128 MiB).
+        result = subprocess.run([sys.executable, build.REWRITER, *build.OPTIONS, "--inline-stubs", "--base", hex(start), "--name", symbol, path, assembly],
                                 capture_output=True, text=True)
         if result.returncode:
             return job, "FAILED " + (result.stderr.strip().splitlines() or ["?"])[-1]

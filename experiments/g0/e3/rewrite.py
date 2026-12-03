@@ -175,6 +175,8 @@ class Rewriter:
         self.reuse = "--reuse" in sys.argv
         # --split-index: see memory(). The accesses whose address is in another chunk than their base.
         self.split, self.far = "--split-index" in sys.argv, []
+        self.inline_stubs, self.stubs_emitted, self.stubs_since = "--inline-stubs" in sys.argv, {}, 0
+        self.stubs_waiting = set()  # made and not yet emitted
         self.cache, self.pending, self.kept, self.stubs, self.leaders = None, [], False, {}, set()
         if self.reuse:
             for pc in range(self.start, self.end, 4):
@@ -185,6 +187,17 @@ class Rewriter:
                     self.leaders.add(pc + signed(w >> 5 & 0x7FFFF, 19) * 4)
                 elif w & 0x7E000000 == 0x36000000:
                     self.leaders.add(pc + signed(w >> 5 & 0x3FFF, 14) * 4)
+
+    def flush_stubs(self):
+        """--inline-stubs: the entry stubs made so far, here instead of after all the code. A stub ends in
+        a b to its instruction, which reaches 128 MiB: in a module whose translation is larger than that
+        (an app's compiled Java code), stubs after the code would not reach the start of it."""
+        for pc in sorted(self.stubs_waiting):
+            register = self.stubs_emitted[pc] = self.stubs[pc]
+            self.out.append("Ls%x:" % pc)
+            self.add_base(register)
+            self.emit("b " + self.label(pc))
+        self.stubs_since, self.stubs_waiting = len(self.out), set()
 
     def flush_far(self):
         for pc, address, register in self.far:
@@ -331,7 +344,10 @@ class Rewriter:
         if written is not None and self.cache == rn:
             # x28 still holds this base register's host address.
             for address in self.pending + [pc]:
+                assert self.stubs_emitted.get(address, rn) == rn
                 self.stubs[address] = rn
+                if self.inline_stubs and address not in self.stubs_emitted:
+                    self.stubs_waiting.add(address)
             added = -1
         elif self.table and w & 0x3B200C00 == 0x38200800:
             # A register offset can reach any chunk, so the chunk is that of the whole address. The
@@ -710,13 +726,24 @@ class Rewriter:
                 self.emit("b 1f")
                 self.flush_far()
                 out.append("1:")
+            if self.stubs_waiting:
+                if w & 0xFC000000 == 0x14000000 or w & 0xFFFFFC1F in (0xD65F0000, 0xD61F0000):
+                    self.flush_stubs()
+                elif len(out) - self.stubs_since > 40000 or len(self.stubs_waiting) > 2000:
+                    # The lengths table gives the instruction before the stubs their size in two bytes.
+                    self.emit("b 1f")
+                    self.flush_stubs()
+                    out.append("1:")
         out.append("\tbrk #0x3ff")
         # Entry stubs come after the code, so that host addresses in the table below stay in order.
         out.append("Lguest_stubs_begin_%s:" % self.name)
-        for pc, register in sorted(self.stubs.items()):
-            out.append("Ls%x:" % pc)
-            self.add_base(register)
-            self.emit("b " + self.label(pc))
+        if self.inline_stubs:
+            self.flush_stubs()
+        else:
+            for pc, register in sorted(self.stubs.items()):
+                out.append("Ls%x:" % pc)
+                self.add_base(register)
+                self.emit("b " + self.label(pc))
         self.flush_far()
         if "--final-table" in sys.argv:
             return self.finish_mapped()

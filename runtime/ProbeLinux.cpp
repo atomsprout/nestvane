@@ -1990,9 +1990,11 @@ bool ProbeLinux::inodeAllows(const auto& node, unsigned requested, bool realIds)
 }
 
 uint64_t ProbeLinux::chmodDirectory(Directory& directory, uint32_t mode) const {
-    if (userId() != 0 && userId() != directory.uid) return uint64_t(-1);
-    constexpr uint64_t capFsetid = 1ULL << 4;
+    // As Linux: the owner, or CAP_FOWNER (artd, which is not root, sets the mode of an app's oat
+    // directory that belongs to system).
+    constexpr uint64_t capFowner = 1ULL << 3, capFsetid = 1ULL << 4;
     const auto& process = *current->process;
+    if (userId() != 0 && userId() != directory.uid && !(process.effectiveCaps & capFowner)) return uint64_t(-1);
     if (userId() != 0 && !(process.effectiveCaps & capFsetid) && groupId() != directory.gid &&
         std::ranges::find(process.groups, directory.gid) == process.groups.end()) mode &= ~setgidMode;
     directory.mode = mode & 03777;
@@ -6331,9 +6333,11 @@ uint64_t ProbeLinux::map(Machine& machine) {
             return fd != descriptors().end() && (fd->second.temporary || !native::moduleFor(fd->second.contents()));
         }() ? freeForeignAddress(machine, length) : 0;
     // A hint in the arena is taken when the range is free, as Linux takes it. V8 places its code range
-    // near its own code this way, and gives up when every mapping lands somewhere else.
+    // near its own code this way, and gives up when every mapping lands somewhere else. A hint above the
+    // arena is ignored, as Linux ignores one it cannot use: Hermes (React Native) asks for 3 GiB near a
+    // random 47-bit address and failed with ENOMEM, which ended WeChat Read.
     const uint64_t arenaFloor = native::enabled() ? native::foreignEnd : mappingFloor;
-    const bool highHint = !atAddress && !lowHint && !forLibrary && !forCode && hint >= arenaFloor && length <= mappingLimit - hint &&
+    const bool highHint = !atAddress && !lowHint && !forLibrary && !forCode && hint >= arenaFloor && hint < mappingLimit && length <= mappingLimit - hint &&
                           !overlaps(hint, false);
     const bool webView = !atAddress && anon && !(x[2] & 7) && length == native::webViewSize && machine.space &&
                          native::covers(native::webViewBase, native::webViewBase + length) && !overlaps(native::webViewBase, false);
