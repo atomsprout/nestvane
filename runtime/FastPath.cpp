@@ -193,16 +193,6 @@ inline bool store(Machine& machine, MemoryWindows* windows, uint64_t address, un
     return true;
 }
 
-// Host memory of an access that a window covers whole, or null: what load and store above try first.
-[[clang::always_inline]] inline uint8_t* windowAt(const Machine& machine, MemoryWindows& windows, uint64_t address, unsigned size, bool forWrite) {
-    constexpr uint64_t mask = (uint64_t{1} << MemoryWindows::pageShift) - 1;
-    refresh(machine, windows);
-    const uint64_t plain = machine.dataAddress(address);
-    const auto& entry = (forWrite ? windows.write : windows.read)[(plain >> MemoryWindows::pageShift) & (MemoryWindows::entries - 1)];
-    if (entry.page == plain >> MemoryWindows::pageShift && (plain & mask) + size <= mask + 1) [[likely]] return entry.base + (plain & mask);
-    return nullptr;
-}
-
 // Loads and stores of one SIMD and floating-point register: B, H, S, D or Q. A load writes the whole
 // register, zeros above what it loads.
 FastInstruction decodeVectorLoadStore(uint32_t word) {
@@ -984,10 +974,10 @@ struct ThreadedRun {
     unsigned first = 32, second = 32;
     uint64_t firstValue = 0, secondValue = 0;
     // Rows that follow one another without going back to the loop that looks them up: the row that is
-    // running, the instructions of the rows before it, how many more may run, and what a row has to
-    // have been checked at to be gone to (ThreadedRows::epoch).
-    const ThreadedOp* row = nullptr;
-    uint64_t chained = 0;
+    // how many instructions may still run, and what a row has to have been checked at to be gone to
+    // (ThreadedRows::epoch).
+    // (`left` goes down by a row's instructions when the row is left for the next: what ran is what
+    // it went down by and the place in its row of the instruction stopped at.)
     int64_t left = 0;
     uint64_t epoch = 0;
     struct ThreadedRows* table = nullptr;
@@ -999,7 +989,38 @@ struct ThreadedOp {
     uint64_t pc; // of the instruction; of the end, where the row leaves off
     FastInstruction f;
     uint32_t word; // the instruction's bits, which the row is good for; of the end of an empty row, the word that is not decoded
+    uint32_t index; // its place in the row
 };
+constexpr unsigned threadedMost = 24; // instructions in a row
+
+// Beside the end of a row, in the pool (two after its last instruction): the rows it went on to, where
+// the next instruction follows (0) and where a branch went (1), each good for one pc and for the
+// epoch it was found in.
+struct ThreadedLinks {
+    const ThreadedOp* to[2] = {nullptr, nullptr};
+    uint64_t pc[2] = {UINT64_MAX, UINT64_MAX};
+    uint64_t epoch[2] = {0, 0};
+};
+static_assert(sizeof(ThreadedLinks) <= sizeof(ThreadedOp) && alignof(ThreadedLinks) <= alignof(ThreadedOp));
+// The row that begins at cpu.pc is looked up, kept beside the end and gone to; or the run stops.
+template <unsigned slot>
+__attribute__((preserve_none)) void threadedSeek(const ThreadedOp* last, CPU* cpu, void* raw, ThreadedRun* run);
+// From the last instruction of a row on to the row at `to`: the one kept, when it is of this epoch
+// (and, where a branch may go to more than one place, for that place) and what may still run has room
+// for a row. cpu.pc is not written on the way.
+#define NESTVANE_GO(lastOp, to_, slot, fixed) \
+    do { \
+        const ThreadedOp* const last_ = (lastOp); \
+        const int64_t left_ = run->left - int64_t(last_->index + 1); \
+        const auto* const links_ = reinterpret_cast<const ThreadedLinks*>(last_ + 2); \
+        if (left_ >= int64_t(threadedMost) && links_->epoch[slot] == run->epoch && ((fixed) || links_->pc[slot] == (to_))) [[likely]] { \
+            const ThreadedOp* const next_ = links_->to[slot]; \
+            run->left = left_; \
+            [[clang::musttail]] return next_->handler(next_, cpu, raw, run); \
+        } \
+        cpu->pc = (to_); \
+        [[clang::musttail]] return threadedSeek<slot>(last_, cpu, raw, run); \
+    } while (0)
 
 bool endsRow(FastInstruction::Kind kind) {
     return kind == FastInstruction::branch || kind == FastInstruction::branchCondition || kind == FastInstruction::compareBranch ||
@@ -1070,20 +1091,32 @@ __attribute__((preserve_none)) void threadedSpacePair(const ThreadedOp* op, CPU*
     [[clang::musttail]] return op[1].handler(op + 1, cpu, raw, run);
 }
 // A load or a store at a register plus a constant, and a pair of them, when a window has the memory:
-// nothing is called, so the handler needs no frame. Anything else goes to the handler for all cases.
-// `indexed`: the offset is a register, shifted left (the commonest extend).
-template <class Memory, bool isLoad, unsigned size, unsigned bits, unsigned registers, bool indexed>
+// nothing is called, so the handler needs no frame. Anything else goes to the handler for all cases
+// (windows that are out of date too: it starts them anew).
+// `mode`: 0, a constant offset; 1, with the base written back; 2, the offset is a register, shifted left.
+[[clang::always_inline]] inline uint8_t* windowIfFresh(const Machine& machine, MemoryWindows& windows, uint64_t address, unsigned size, bool forWrite) {
+    constexpr uint64_t mask = (uint64_t{1} << MemoryWindows::pageShift) - 1;
+    if (windows.generation != (machine.space ? machine.space->generation() : 0)) [[unlikely]] return nullptr;
+    const uint64_t plain = machine.dataAddress(address);
+    const auto& entry = (forWrite ? windows.write : windows.read)[(plain >> MemoryWindows::pageShift) & (MemoryWindows::entries - 1)];
+    if (entry.page == plain >> MemoryWindows::pageShift && (plain & mask) + size <= mask + 1) [[likely]] return entry.base + (plain & mask);
+    return nullptr;
+}
+template <class Memory, bool isLoad, unsigned size, unsigned bits, unsigned registers, unsigned mode>
 __attribute__((preserve_none)) void threadedAccess(const ThreadedOp* op, CPU* cpu, void* raw, ThreadedRun* run) {
     Memory* const memory = static_cast<Memory*>(raw);
     const auto& f = op->f;
-    if (registers & 1) __builtin_assume(f.rn == 31); else __builtin_assume(f.rn < 31);
-    if (registers & 2) __builtin_assume(f.rd == 31); else __builtin_assume(f.rd < 31);
-    const uint64_t base = readStack(*cpu, f.rn);
-    const uint64_t moved = base + (indexed ? readZero(*cpu, f.rm) << f.amount : uint64_t(f.immediate));
-    const uint64_t address = f.writeback == 1 ? base : moved;
+    const unsigned rn = f.rn, rd = f.rd, writeback = f.writeback;
+    const bool sign = f.sign;
+    if (registers & 1) __builtin_assume(rn == 31); else __builtin_assume(rn < 31);
+    if (registers & 2) __builtin_assume(rd == 31); else __builtin_assume(rd < 31);
+    if (mode != 1) __builtin_assume(writeback == 0);
+    const uint64_t base = readStack(*cpu, rn);
+    const uint64_t moved = base + (mode == 2 ? readZero(*cpu, f.rm) << f.amount : uint64_t(f.immediate));
+    const uint64_t address = writeback == 1 ? base : moved;
     uint8_t* at;
     if constexpr (std::is_same_v<Memory, MachineMemory>) {
-        at = windowAt(memory->machine, *memory->windows, address, size, !isLoad);
+        at = windowIfFresh(memory->machine, *memory->windows, address, size, !isLoad);
     } else {
         at = memory->at(address, size, isLoad ? GuestSpace::read : GuestSpace::write);
         // Another thread may take the memory away meanwhile: the host fault is reported here.
@@ -1096,21 +1129,16 @@ __attribute__((preserve_none)) void threadedAccess(const ThreadedOp* op, CPU* cp
     if (isLoad) {
         uint64_t value = 0;
         std::memcpy(&value, at, size);
-        if (f.writeback) writeStack(*cpu, f.rn, moved, 64);
-        writeZero(*cpu, f.rd, f.sign ? signExtend(value, size * 8) : value, bits);
+        if (writeback) writeStack(*cpu, rn, moved, 64);
+        writeZero(*cpu, rd, sign ? signExtend(value, size * 8) : value, bits);
     } else {
-        const uint64_t value = readZero(*cpu, f.rd);
+        const uint64_t value = readZero(*cpu, rd);
         std::memcpy(at, &value, size);
-        if (f.writeback) writeStack(*cpu, f.rn, moved, 64);
+        if (writeback) writeStack(*cpu, rn, moved, 64);
     }
     [[clang::musttail]] return op[1].handler(op + 1, cpu, raw, run);
 }
-// B.cond for one condition; MOV of one register to another.
-template <unsigned code>
-__attribute__((preserve_none)) void threadedCondition(const ThreadedOp* op, CPU* cpu, void* raw, ThreadedRun* run) {
-    cpu->pc = op->pc + (condition(cpu->nzcv, code) ? uint64_t(op->f.immediate) : 4);
-    [[clang::musttail]] return op[1].handler(op + 1, cpu, raw, run);
-}
+// MOV of one register to another.
 template <unsigned bits>
 __attribute__((preserve_none)) void threadedMove(const ThreadedOp* op, CPU* cpu, void* raw, ThreadedRun* run) {
     const auto& f = op->f;
@@ -1119,16 +1147,56 @@ __attribute__((preserve_none)) void threadedMove(const ThreadedOp* op, CPU* cpu,
     cpu->x[f.rd] = bits == 64 ? cpu->x[f.rm] : uint32_t(cpu->x[f.rm]);
     [[clang::musttail]] return op[1].handler(op + 1, cpu, raw, run);
 }
+// ADD, SUB and the ones that set flags, of two registers with no shift; `variant` as above, `writes`:
+// there is a register for the result (CMP has none).
+template <unsigned bits, unsigned variant, bool writes>
+__attribute__((preserve_none)) void threadedAddRegisters(const ThreadedOp* op, CPU* cpu, void* raw, ThreadedRun* run) {
+    const auto& f = op->f;
+    const unsigned rn = f.rn, rm = f.rm, rd = f.rd;
+    __builtin_assume(rn < 31);
+    __builtin_assume(rm < 31);
+    __builtin_assume(rd < 31);
+    const uint64_t a = cpu->x[rn], b = cpu->x[rm];
+    const uint64_t result = (variant & 2) ? addWithCarry(*cpu, a, ~b, true, bits, variant & 1) : addWithCarry(*cpu, a, b, false, bits, variant & 1);
+    if (writes) cpu->x[rd] = result & ones(bits);
+    [[clang::musttail]] return op[1].handler(op + 1, cpu, raw, run);
+}
+// AND, ORR, EOR, ANDS and the forms with the second inverted (`operation`, as decoded), of two registers
+// with no shift.
+template <unsigned bits, unsigned operation, bool writes>
+__attribute__((preserve_none)) void threadedLogicRegisters(const ThreadedOp* op, CPU* cpu, void* raw, ThreadedRun* run) {
+    const auto& f = op->f;
+    const unsigned rn = f.rn, rm = f.rm, rd = f.rd;
+    __builtin_assume(rn < 31);
+    __builtin_assume(rm < 31);
+    __builtin_assume(rd < 31);
+    const uint64_t a = cpu->x[rn] & ones(bits);
+    uint64_t b = cpu->x[rm] & ones(bits);
+    if (operation & 4) b = ~b & ones(bits);
+    uint64_t result;
+    switch (operation & 3) {
+        case 0: result = a & b; break;
+        case 1: result = a | b; break;
+        case 2: result = a ^ b; break;
+        default:
+            result = a & b;
+            cpu->nzcv = ((result >> (bits - 1)) & 1 ? 8 : 0) | (result == 0 ? 4 : 0);
+            break;
+    }
+    if (writes) cpu->x[rd] = result;
+    [[clang::musttail]] return op[1].handler(op + 1, cpu, raw, run);
+}
 template <bool isLoad, unsigned size, unsigned registers>
 __attribute__((preserve_none)) void threadedPair(const ThreadedOp* op, CPU* cpu, void* raw, ThreadedRun* run) {
     MachineMemory* const memory = static_cast<MachineMemory*>(raw);
     const auto& f = op->f;
-    if (registers & 1) __builtin_assume(f.rn == 31); else __builtin_assume(f.rn < 31);
-    if (registers & 2) __builtin_assume(f.rd == 31); else __builtin_assume(f.rd < 31);
+    const unsigned rn = f.rn, rd = f.rd, ra = f.ra, writeback = f.writeback;
+    if (registers & 1) __builtin_assume(rn == 31); else __builtin_assume(rn < 31);
+    if (registers & 2) __builtin_assume(rd == 31); else __builtin_assume(rd < 31);
     const unsigned bits = size * 8;
-    const uint64_t base = readStack(*cpu, f.rn);
+    const uint64_t base = readStack(*cpu, rn);
     const uint64_t moved = base + uint64_t(f.immediate);
-    uint8_t* const at = windowAt(memory->machine, *memory->windows, f.writeback == 1 ? base : moved, size * 2, !isLoad);
+    uint8_t* const at = windowIfFresh(memory->machine, *memory->windows, writeback == 1 ? base : moved, size * 2, !isLoad);
     if (!at) [[unlikely]] {
         [[clang::musttail]] return threadedStep<MachineMemory, FastInstruction::loadStorePair, bits, 255, true, registers>(op, cpu, raw, run);
     }
@@ -1136,28 +1204,81 @@ __attribute__((preserve_none)) void threadedPair(const ThreadedOp* op, CPU* cpu,
         uint64_t first = 0, second = 0;
         std::memcpy(&first, at, size);
         std::memcpy(&second, at + size, size);
-        writeZero(*cpu, f.rd, first, bits);
-        writeZero(*cpu, f.ra, second, bits);
+        writeZero(*cpu, rd, first, bits);
+        writeZero(*cpu, ra, second, bits);
     } else {
-        const uint64_t first = readZero(*cpu, f.rd), second = readZero(*cpu, f.ra);
+        const uint64_t first = readZero(*cpu, rd), second = readZero(*cpu, ra);
         std::memcpy(at, &first, size);
         std::memcpy(at + size, &second, size);
     }
-    if (f.writeback) writeStack(*cpu, f.rn, moved, 64);
+    if (writeback) writeStack(*cpu, rn, moved, 64);
     [[clang::musttail]] return op[1].handler(op + 1, cpu, raw, run);
 }
 
-// After the last instruction of a row (below, after the rows it goes on to).
+// The branches that say where they go are the last of their row and go on to the next row themselves.
+// B.cond for one condition; B and BL; CBZ and CBNZ; TBZ and TBNZ.
+template <unsigned code>
+__attribute__((preserve_none)) void threadedCondition(const ThreadedOp* op, CPU* cpu, void* raw, ThreadedRun* run) {
+    if (condition(cpu->nzcv, code)) NESTVANE_GO(op, op->pc + uint64_t(op->f.immediate), 1, true);
+    NESTVANE_GO(op, op->pc + 4, 0, true);
+}
+template <bool link>
+__attribute__((preserve_none)) void threadedBranch(const ThreadedOp* op, CPU* cpu, void* raw, ThreadedRun* run) {
+    if (link) cpu->x[30] = op->pc + 4;
+    NESTVANE_GO(op, op->pc + uint64_t(op->f.immediate), 1, true);
+}
+template <unsigned bits, bool nonZero>
+__attribute__((preserve_none)) void threadedCompareBranch(const ThreadedOp* op, CPU* cpu, void* raw, ThreadedRun* run) {
+    const unsigned rd = op->f.rd;
+    __builtin_assume(rd < 31);
+    const uint64_t value = bits == 64 ? cpu->x[rd] : uint32_t(cpu->x[rd]);
+    if ((value != 0) == nonZero) NESTVANE_GO(op, op->pc + uint64_t(op->f.immediate), 1, true);
+    NESTVANE_GO(op, op->pc + 4, 0, true);
+}
+template <bool set>
+__attribute__((preserve_none)) void threadedTestBranch(const ThreadedOp* op, CPU* cpu, void* raw, ThreadedRun* run) {
+    const unsigned rd = op->f.rd;
+    __builtin_assume(rd < 31);
+    if (bool((cpu->x[rd] >> op->f.amount) & 1) == set) NESTVANE_GO(op, op->pc + uint64_t(op->f.immediate), 1, true);
+    NESTVANE_GO(op, op->pc + 4, 0, true);
+}
+// CMP or SUBS, of a register and a constant or of two registers, and the B.cond after it, as one: the
+// flags are kept as ever, and the branch is decided from the two numbers.
+template <bool immediate, unsigned bits, unsigned code, bool writes>
+__attribute__((preserve_none)) void threadedCompareCondition(const ThreadedOp* op, CPU* cpu, void* raw, ThreadedRun* run) {
+    const auto& f = op->f;
+    const unsigned rn = f.rn, rm = f.rm, rd = f.rd;
+    __builtin_assume(rn < 31);
+    __builtin_assume(rm < 31);
+    __builtin_assume(rd < 31);
+    const uint64_t a = bits == 64 ? cpu->x[rn] : uint32_t(cpu->x[rn]);
+    const uint64_t b = (immediate ? uint64_t(f.immediate) : cpu->x[rm]) & ones(bits);
+    const uint64_t result = addWithCarry(*cpu, a, ~b, true, bits, true);
+    if (writes) cpu->x[rd] = result & ones(bits);
+    const int64_t sa = bits == 64 ? int64_t(a) : int64_t(int32_t(a)), sb = bits == 64 ? int64_t(b) : int64_t(int32_t(b));
+    bool match;
+    switch (code >> 1) {
+        case 0: match = a == b; break;
+        case 1: match = a >= b; break;
+        case 2: match = (result >> (bits - 1)) & 1; break;
+        case 3: match = cpu->nzcv & 1; break;
+        case 4: match = a > b; break;
+        case 5: match = sa >= sb; break;
+        default: match = sa > sb; break;
+    }
+    const ThreadedOp* const last = op + 1;
+    if (match != bool(code & 1)) NESTVANE_GO(last, last->pc + uint64_t(last->f.immediate), 1, true);
+    NESTVANE_GO(last, last->pc + 4, 0, true);
+}
+
+// After the last instruction of a row that is not one of those: where the next instruction is, or
+// where a branch through a register went.
 template <bool branched>
-__attribute__((preserve_none)) void threadedEnd(const ThreadedOp* op, CPU* cpu, void* raw, ThreadedRun* run);
-// Beside the end of a row, in the pool: the rows it went on to, where the next instruction follows
-// (0) and where a branch went (1), each good for one pc and for the epoch it was found in.
-struct ThreadedLinks {
-    const ThreadedOp* to[2] = {nullptr, nullptr};
-    uint64_t pc[2] = {UINT64_MAX, UINT64_MAX};
-    uint64_t epoch[2] = {0, 0};
-};
-static_assert(sizeof(ThreadedLinks) <= sizeof(ThreadedOp) && alignof(ThreadedLinks) <= alignof(ThreadedOp));
+__attribute__((preserve_none)) void threadedEnd(const ThreadedOp* op, CPU* cpu, void* raw, ThreadedRun* run) {
+    if (!branched) NESTVANE_GO(op - 1, op->pc, 0, true);
+    const uint64_t pc = cpu->pc;
+    NESTVANE_GO(op - 1, pc, 1, false);
+}
 
 template <class Memory>
 ThreadedHandler threadedHandler(const FastInstruction& f) {
@@ -1184,29 +1305,37 @@ ThreadedHandler threadedHandler(const FastInstruction& f) {
             case 2: NESTVANE_PICK(name, 2, false) \
             default: NESTVANE_PICK(name, 3, false) \
         }
-#define NESTVANE_ACCESS(load, size, indexed) \
+#define NESTVANE_ACCESS(load, size, mode) \
     switch (registers) { \
-        case 0: return wide ? threadedAccess<Memory, load, size, 64, 0, indexed> : threadedAccess<Memory, load, size, 32, 0, indexed>; \
-        case 1: return wide ? threadedAccess<Memory, load, size, 64, 1, indexed> : threadedAccess<Memory, load, size, 32, 1, indexed>; \
-        case 2: return wide ? threadedAccess<Memory, load, size, 64, 2, indexed> : threadedAccess<Memory, load, size, 32, 2, indexed>; \
-        default: return wide ? threadedAccess<Memory, load, size, 64, 3, indexed> : threadedAccess<Memory, load, size, 32, 3, indexed>; \
+        case 0: return wide ? threadedAccess<Memory, load, size, 64, 0, mode> : threadedAccess<Memory, load, size, 32, 0, mode>; \
+        case 1: return wide ? threadedAccess<Memory, load, size, 64, 1, mode> : threadedAccess<Memory, load, size, 32, 1, mode>; \
+        case 2: return wide ? threadedAccess<Memory, load, size, 64, 2, mode> : threadedAccess<Memory, load, size, 32, 2, mode>; \
+        default: return wide ? threadedAccess<Memory, load, size, 64, 3, mode> : threadedAccess<Memory, load, size, 32, 3, mode>; \
     }
-#define NESTVANE_SIZES(load, indexed) \
+#define NESTVANE_SIZES(load, mode) \
     switch (f.size) { \
-        case 1: NESTVANE_ACCESS(load, 1, indexed) case 2: NESTVANE_ACCESS(load, 2, indexed) \
-        case 4: NESTVANE_ACCESS(load, 4, indexed) case 8: NESTVANE_ACCESS(load, 8, indexed) \
+        case 1: NESTVANE_ACCESS(load, 1, mode) case 2: NESTVANE_ACCESS(load, 2, mode) \
+        case 4: NESTVANE_ACCESS(load, 4, mode) case 8: NESTVANE_ACCESS(load, 8, mode) \
     }
 #define NESTVANE_PAIR(load, size) \
     switch (registers) { \
         case 0: return threadedPair<load, size, 0>; case 1: return threadedPair<load, size, 1>; \
         case 2: return threadedPair<load, size, 2>; default: return threadedPair<load, size, 3>; \
     }
+    if (f.kind == FastInstruction::loadStore && !(f.op & 2) && !f.writeback) {
+        if (f.op & 1) { NESTVANE_SIZES(true, 0) } else { NESTVANE_SIZES(false, 0) }
+    }
     if (f.kind == FastInstruction::loadStore && !(f.op & 2)) {
-        if (f.op & 1) { NESTVANE_SIZES(true, false) } else { NESTVANE_SIZES(false, false) }
+        if (f.op & 1) { NESTVANE_SIZES(true, 1) } else { NESTVANE_SIZES(false, 1) }
     }
     if (f.kind == FastInstruction::loadStore && (f.op & 2) && f.shift == 3 && !f.writeback && f.rm < 31) {
-        if (f.op & 1) { NESTVANE_SIZES(true, true) } else { NESTVANE_SIZES(false, true) }
+        if (f.op & 1) { NESTVANE_SIZES(true, 2) } else { NESTVANE_SIZES(false, 2) }
     }
+    if (f.kind == FastInstruction::branch) return f.op ? threadedBranch<true> : threadedBranch<false>;
+    if (f.kind == FastInstruction::compareBranch && f.rd < 31)
+        return wide ? (f.op ? threadedCompareBranch<64, true> : threadedCompareBranch<64, false>)
+                    : (f.op ? threadedCompareBranch<32, true> : threadedCompareBranch<32, false>);
+    if (f.kind == FastInstruction::testBranch && f.rd < 31) return f.op ? threadedTestBranch<true> : threadedTestBranch<false>;
     if (f.kind == FastInstruction::branchCondition && f.shift < 16) {
         switch (f.shift) {
 #define NESTVANE_CONDITION(code) case code: return threadedCondition<code>;
@@ -1220,6 +1349,28 @@ ThreadedHandler threadedHandler(const FastInstruction& f) {
     // ORR rd, zr, rm: a register moved.
     if (f.kind == FastInstruction::logicShifted && f.op == 1 && f.rn == 31 && !f.amount && f.rd < 31 && f.rm < 31)
         return wide ? threadedMove<64> : threadedMove<32>;
+    // Two registers and no shift.
+    if (f.kind == FastInstruction::addShifted && !f.amount && f.rn < 31 && f.rm < 31 && f.setFlags < 2 && f.op < 2) {
+#define NESTVANE_BOTH(bits, v) return f.rd < 31 ? threadedAddRegisters<bits, v, true> : threadedAddRegisters<bits, v, false>;
+#define NESTVANE_VARIANTS(bits) \
+        switch (f.setFlags | f.op << 1) { \
+            case 0: NESTVANE_BOTH(bits, 0) case 1: NESTVANE_BOTH(bits, 1) case 2: NESTVANE_BOTH(bits, 2) default: NESTVANE_BOTH(bits, 3) \
+        }
+        if (wide) { NESTVANE_VARIANTS(64) } else { NESTVANE_VARIANTS(32) }
+#undef NESTVANE_VARIANTS
+#undef NESTVANE_BOTH
+    }
+    if (f.kind == FastInstruction::logicShifted && !f.amount && f.rn < 31 && f.rm < 31 && f.op < 8) {
+#define NESTVANE_BOTH(bits, v) case v: return f.rd < 31 ? threadedLogicRegisters<bits, v, true> : threadedLogicRegisters<bits, v, false>;
+#define NESTVANE_VARIANTS(bits) \
+        switch (f.op) { \
+            NESTVANE_BOTH(bits, 0) NESTVANE_BOTH(bits, 1) NESTVANE_BOTH(bits, 2) NESTVANE_BOTH(bits, 3) \
+            NESTVANE_BOTH(bits, 4) NESTVANE_BOTH(bits, 5) NESTVANE_BOTH(bits, 6) NESTVANE_BOTH(bits, 7) \
+        }
+        if (wide) { NESTVANE_VARIANTS(64) } else { NESTVANE_VARIANTS(32) }
+#undef NESTVANE_VARIANTS
+#undef NESTVANE_BOTH
+    }
     if (windows && f.kind == FastInstruction::loadStorePair && !f.sign && f.size * 8 == f.bits && f.ra < 32) {
         if (f.op) {
             if (f.size == 8) { NESTVANE_PAIR(true, 8) } else if (f.size == 4) { NESTVANE_PAIR(true, 4) }
@@ -1247,6 +1398,26 @@ ThreadedHandler threadedHandler(const FastInstruction& f) {
 #undef NESTVANE_ADD
 }
 
+// The handler that does a CMP or SUBS and the B.cond after it, when they are ones it has.
+ThreadedHandler threadedFused(const FastInstruction& f, const FastInstruction& branch) {
+    if (branch.kind != FastInstruction::branchCondition || branch.shift >= 14) return nullptr;
+    const bool immediate = f.kind == FastInstruction::addImmediate;
+    if (!immediate && !(f.kind == FastInstruction::addShifted && !f.amount && f.rm < 31)) return nullptr;
+    if (f.op != 1 || f.setFlags != 1 || f.rn >= 31 || f.rd > 31 || (f.bits != 32 && f.bits != 64)) return nullptr;
+    const bool wide = f.bits == 64, writes = f.rd < 31;
+#define NESTVANE_FUSED(code) case code: \
+        if (immediate) return wide ? (writes ? threadedCompareCondition<true, 64, code, true> : threadedCompareCondition<true, 64, code, false>) \
+                                   : (writes ? threadedCompareCondition<true, 32, code, true> : threadedCompareCondition<true, 32, code, false>); \
+        return wide ? (writes ? threadedCompareCondition<false, 64, code, true> : threadedCompareCondition<false, 64, code, false>) \
+                    : (writes ? threadedCompareCondition<false, 32, code, true> : threadedCompareCondition<false, 32, code, false>);
+    switch (branch.shift) {
+        NESTVANE_FUSED(0) NESTVANE_FUSED(1) NESTVANE_FUSED(2) NESTVANE_FUSED(3) NESTVANE_FUSED(4) NESTVANE_FUSED(5) NESTVANE_FUSED(6)
+        NESTVANE_FUSED(7) NESTVANE_FUSED(8) NESTVANE_FUSED(9) NESTVANE_FUSED(10) NESTVANE_FUSED(11) NESTVANE_FUSED(12) NESTVANE_FUSED(13)
+    }
+#undef NESTVANE_FUSED
+    return nullptr;
+}
+
 // For the statistics: rows made, rows run, instructions run in rows, calls that ran none, and calls
 // that went on one instruction at a time because the budget was less than a row.
 std::array<std::atomic<uint64_t>, 5> threadedCounts{};
@@ -1259,7 +1430,7 @@ inline void countThreaded(unsigned which, uint64_t by = 1) {
 // is used: a table of whole rows was 7.7 MiB, and 170 000 rows were made anew in 25 s of a start
 // because 4096 of them shared the code of every process). Decoded forms are kept by the word.
 struct ThreadedRows {
-    static constexpr unsigned most = 24;
+    static constexpr unsigned most = threadedMost;
     struct Row {
         uint64_t pc = UINT64_MAX;
         uint32_t first = 0, count = 0; // count 0: the word at pc has no decoded form
@@ -1307,45 +1478,37 @@ struct ThreadedRows {
             if (entry.word != word) entry = {word, decodeFast(word)};
             const auto& instruction = entry.instruction;
             if (instruction.kind == FastInstruction::none) break;
-            op[row.count] = {threadedHandler<Memory>(instruction), pc + row.count * 4, instruction, word};
+            op[row.count] = {threadedHandler<Memory>(instruction), pc + row.count * 4, instruction, word, row.count};
             ++row.count;
             word = 0;
             if (endsRow(instruction.kind)) { branched = true; break; }
         }
-        op[row.count] = {branched ? threadedEnd<true> : threadedEnd<false>, pc + row.count * 4, {}, row.count ? 0 : word};
-        op[row.count].f.immediate = row.count;
+        op[row.count] = {branched ? threadedEnd<true> : threadedEnd<false>, pc + row.count * 4, {}, row.count ? 0 : word, row.count};
         new (static_cast<void*>(op + row.count + 1)) ThreadedLinks;
+        if (branched && row.count >= 2) {
+            if (const auto fused = threadedFused(op[row.count - 2].f, op[row.count - 1].f)) op[row.count - 2].handler = fused;
+        }
         used += row.count + 2;
     }
 };
 
-// The end of a row: where the next instruction is, unless a branch has said; and on to the row that
-// begins there, when it has been checked in this epoch and there is room for it in what may still run.
-template <bool branched>
-__attribute__((preserve_none)) void threadedEnd(const ThreadedOp* op, CPU* cpu, void* raw, ThreadedRun* run) {
-    if (!branched) cpu->pc = op->pc;
+template <unsigned slot>
+__attribute__((preserve_none)) void threadedSeek(const ThreadedOp* last, CPU* cpu, void* raw, ThreadedRun* run) {
     const uint64_t pc = cpu->pc;
-    const int64_t count = op->f.immediate;
-    run->last = op - 1;
-    const int64_t left = run->left - count;
-    if (left < int64_t(ThreadedRows::most)) return;
-    auto* const links = reinterpret_cast<ThreadedLinks*>(const_cast<ThreadedOp*>(op + 1));
-    const unsigned slot = branched && pc != op->pc;
-    const ThreadedOp* next;
-    if (links->pc[slot] == pc && links->epoch[slot] == run->epoch) [[likely]] {
-        next = links->to[slot];
-    } else {
+    const int64_t left = run->left - int64_t(last->index + 1);
+    if (left >= int64_t(threadedMost)) {
         const auto& row = run->table->at(pc);
-        if (row.pc != pc || row.checked != run->epoch || !row.count) return;
-        next = run->table->ops(row);
-        links->to[slot] = next;
-        links->pc[slot] = pc;
-        links->epoch[slot] = run->epoch;
+        if (row.pc == pc && row.checked == run->epoch && row.count) {
+            const ThreadedOp* const next = run->table->ops(row);
+            auto* const links = reinterpret_cast<ThreadedLinks*>(const_cast<ThreadedOp*>(last + 2));
+            links->to[slot] = next;
+            links->pc[slot] = pc;
+            links->epoch[slot] = run->epoch;
+            run->left = left;
+            [[clang::musttail]] return next->handler(next, cpu, raw, run);
+        }
     }
-    run->left = left;
-    run->chained += uint64_t(count);
-    run->row = next;
-    [[clang::musttail]] return next->handler(next, cpu, raw, run);
+    run->last = last;
 }
 
 } // namespace
@@ -1393,12 +1556,12 @@ uint64_t executeFastRun(Machine& machine, MemoryWindows& windows, uint64_t start
         if (budget - ran < row.count) { countThreaded(4); break; } // the rest one at a time, below
         const ThreadedOp* const ops = table.ops(row);
         ThreadedRun run;
-        run.row = ops;
-        run.left = int64_t(budget - ran);
+        const int64_t left = int64_t(budget - ran);
+        run.left = left;
         run.epoch = table.epoch;
         run.table = &table;
         ops[0].handler(ops, &cpu, &memory, &run);
-        const uint64_t went = run.chained + uint64_t(run.last - run.row) + 1;
+        const uint64_t went = uint64_t(left - run.left) + run.last->index + 1;
         ran += went;
         countThreaded(1);
         countThreaded(2, went);
@@ -1475,6 +1638,7 @@ uint64_t interpretInSpace(CPU& cpu, const GuestSpace& space, const SpaceCode& co
         // A row of threaded code that is running: its first instruction, and how far it has come.
         const ThreadedOp* row = nullptr;
         ThreadedRun run;
+        int64_t left = 0; // what the run had when it began
     };
     static thread_local State state;
     state = {};
@@ -1484,7 +1648,7 @@ uint64_t interpretInSpace(CPU& cpu, const GuestSpace& space, const SpaceCode& co
         stopReasons[5].fetch_add(1, std::memory_order_relaxed);
         if (state.row) {
             // The instructions of the row before the one the fault was in are done; that one has pc.
-            const uint64_t went = state.run.chained + uint64_t(state.run.last - state.run.row);
+            const uint64_t went = uint64_t(state.left - state.run.left) + state.run.last->index;
             state.ran += went;
             cpu.retired += went;
             if (state.run.first < 31) cpu.x[state.run.first] = state.run.firstValue;
@@ -1544,14 +1708,13 @@ uint64_t interpretInSpace(CPU& cpu, const GuestSpace& space, const SpaceCode& co
         if (budget - state.ran < row.count) break; // the rest one at a time, below
         state.run = {};
         state.run.last = ops;
-        state.run.row = ops;
-        state.run.left = int64_t(std::min(budget, stopCheck) - state.ran);
+        state.left = state.run.left = int64_t(std::min(budget, stopCheck) - state.ran);
         state.run.epoch = table.epoch;
         state.run.table = &table;
         state.row = ops;
         ops[0].handler(ops, &cpu, &memory, &state.run);
         state.row = nullptr;
-        const uint64_t went = state.run.chained + uint64_t(state.run.last - state.run.row) + 1 - state.run.undone;
+        const uint64_t went = uint64_t(state.left - state.run.left) + state.run.last->index + 1 - state.run.undone;
         state.ran += went;
         cpu.retired += went;
         if (state.run.undone) { reason = state.run.pair ? 3 : 2; ended = true; break; }

@@ -8,6 +8,7 @@
 #include "GuestSpace.hpp"
 #include "Runtime.hpp"
 
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -168,6 +169,79 @@ int main(int argc, char** argv) {
         std::printf("%-20s %5u decoded, %u failures\n", form.name, decoded, formFailures);
         tested += decoded;
         failures += formFailures;
+    }
+    // Small programs of register instructions and branches, with loops: rows that go on to one another,
+    // a compare and the conditional branch after it done as one, and budgets that end in the middle,
+    // against the same instructions one by one.
+    {
+        unsigned programs = 0, programFailures = 0;
+        const auto filler = [&] {
+            for (;;) {
+                uint32_t word = uint32_t(random());
+                switch (random() % 3) {
+                    case 0: word = (word & 0xe0c0ffff) | 0x0b000000 | (random() % 3 ? 0 : word & 0x00007c00) | (word & 0x001f0000); break; // add, sub: registers
+                    case 1: word = (word & 0xe07fffff) | 0x11000000; break;                                                       // add, sub: a constant
+                    default: word = (word & 0xe0e0ffff) | 0x0a000000 | (word & 0x001f0000); break;                                // and, orr, eor
+                }
+                if (random() % 4 == 0) word &= ~uint32_t{0xfc00}; // no shift
+                const auto f = decodeFast(word);
+                if (f.kind == FastInstruction::addImmediate || f.kind == FastInstruction::addShifted || f.kind == FastInstruction::logicShifted) return word;
+            }
+        };
+        const auto compare = [&] {
+            for (;;) {
+                uint32_t word = uint32_t(random());
+                word = random() % 2 ? (word & 0x807fffff) | 0x71000000 : (word & 0x801f03ff) | 0x6b000000; // subs: a constant, registers
+                if (random() % 2) word |= 31; // cmp
+                if (decodeFast(word).kind != FastInstruction::none) return word;
+            }
+        };
+        const auto offset19 = [](int words) { return (uint32_t(words) & 0x7ffff) << 5; };
+        for (unsigned round = 0; round < rounds * 5 && programFailures < 5; ++round) {
+            std::array<uint32_t, 12> words{};
+            for (auto& word : words) word = filler();
+            words[1] = compare();
+            words[2] = 0x54000000 | offset19(2) | uint32_t(random() % 16);
+            words[4] = random() % 2 ? (uint32_t(random()) & 0x8100001f) | 0x34000000 | offset19(2)          // cbz, cbnz
+                                    : (uint32_t(random()) & 0x81f8001f) | 0x36000000 | ((2 & 0x3fff) << 5); // tbz, tbnz
+            words[6] = compare();
+            static constexpr int back[] = {1, 2, -2, -6};
+            words[7] = 0x54000000 | offset19(back[random() % 4]) | uint32_t(random() % 16);
+            words[8] = (random() % 2 ? 0x94000000 : 0x14000000) | 2; // bl, b
+            const uint64_t budget = std::array<uint64_t, 5>{2, 3, 7, 40, 300}[random() % 5];
+            CPU state;
+            for (auto& value : state.x) value = random() % 3 ? random() % 5 : random();
+            state.sp = dataAddress;
+            state.nzcv = uint8_t(random() & 15);
+            state.pc = wordAddress;
+            const uint64_t end = wordAddress + words.size() * 4;
+            auto one = makeMachine(words[0], code, data);
+            auto row = makeMachine(words[0], code, data, space);
+            one.cpu = state;
+            row.cpu = state;
+            uint64_t steps = 0;
+            while (steps < budget && one.cpu.pc - wordAddress < end - wordAddress) {
+                executeFast(one, decodeFast(words[(one.cpu.pc - wordAddress) / 4]));
+                ++steps;
+            }
+            MemoryWindows windows;
+            const uint64_t ran = executeFastRun(row, windows, wordAddress, end, reinterpret_cast<const uint8_t*>(words.data()), budget);
+            ++programs;
+            if (ran == steps && row.cpu == one.cpu) continue;
+            ++programFailures;
+            std::printf("FAIL program (budget %llu): ran %llu / %llu, pc %llx / %llx, nzcv %x / %x, retired %llu / %llu\n  words:",
+                        (unsigned long long)budget, (unsigned long long)ran, (unsigned long long)steps, (unsigned long long)row.cpu.pc,
+                        (unsigned long long)one.cpu.pc, row.cpu.nzcv, one.cpu.nzcv, (unsigned long long)row.cpu.retired,
+                        (unsigned long long)one.cpu.retired);
+            for (const auto word : words) std::printf(" %08x", word);
+            std::printf("\n");
+            for (unsigned i = 0; i < 31; ++i)
+                if (row.cpu.x[i] != one.cpu.x[i]) std::printf("  x%u rows %016llx one by one %016llx (was %016llx)\n", i,
+                                                              (unsigned long long)row.cpu.x[i], (unsigned long long)one.cpu.x[i], (unsigned long long)state.x[i]);
+        }
+        std::printf("%-20s %5u run, %u failures\n", "programs in rows", programs, programFailures);
+        tested += programs;
+        failures += programFailures;
     }
     std::printf("fast path: %u instructions compared, %u failures\n", tested, failures);
     return failures ? 1 : 0;
