@@ -1,6 +1,7 @@
 #include "ProbeLinux.hpp"
 #include "NativeCode.hpp"
 #include "Jit.hpp"
+#include <mach-o/dyld.h>
 #include <fcntl.h>
 #include <filesystem>
 #include <sys/stat.h>
@@ -6024,7 +6025,7 @@ bool ProbeLinux::fileCall(Machine& machine) {
                 if (x[2] && fd.pipe->data.empty() && fd.pipe->writer.expired() && !fd.pipe->writes) notePipeOddity("read end of file, nothing was ever written");
                 if (!x[2] || (fd.pipe->data.empty() && fd.pipe->writer.expired())) { x[0] = 0; break; }
                 if (fd.pipe->data.empty()) {
-                    if (!(fd.effectiveFlags() & 0x800)) return waitForEvents();
+                    if (!(fd.effectiveFlags() & 0x800)) return waitForOnly(fd.pipe.get());
                     x[0] = uint64_t(-11);
                     break;
                 }
@@ -6041,7 +6042,13 @@ bool ProbeLinux::fileCall(Machine& machine) {
                 if (x[8] == 67) { x[0] = uint64_t(-29); break; }
                 const auto result = socketRead(machine, fd, x[1], x[2]);
                 if (result == uint64_t(-11) && !(fd.effectiveFlags() & 0x800) &&
-                    waitForSocketTimeout(fd.socket->receiveTimeout)) return true;
+                    waitForSocketTimeout(fd.socket->receiveTimeout)) {
+                    if (fd.socket->hostFd < 0 && current->wait == Wait::poll) {
+                        current->waitingOn.assign(1, fd.socket.get());
+                        current->waitingOnKnown = true;
+                    }
+                    return true;
+                }
                 current->deadline.reset();
                 x[0] = result;
                 break;
@@ -6075,7 +6082,7 @@ bool ProbeLinux::fileCall(Machine& machine) {
                     break;
                 }
                 if (!fd.event->counter) {
-                    if (!(fd.effectiveFlags() & 0x800)) return waitForEvents();
+                    if (!(fd.effectiveFlags() & 0x800)) return waitForOnly(fd.event.get());
                     x[0] = uint64_t(-11);
                     break;
                 }
@@ -9487,9 +9494,20 @@ bool ProbeLinux::syncDataSoon() {
 bool ProbeLinux::waitForEvents() {
     if (std::exchange(hostSocketWait, false)) return waitForHostEvents();
     current->waitingEpoll.reset();
+    current->waitingOnKnown = false;
     current->wait = Wait::poll;
     sliceEnd = 0;
     return true;
+}
+
+bool ProbeLinux::waitForOnly(const void* source) {
+    const bool host = hostSocketWait;
+    const bool waiting = waitForEvents();
+    if (!host && source) {
+        current->waitingOn.assign(1, source);
+        current->waitingOnKnown = true;
+    }
+    return waiting;
 }
 
 bool ProbeLinux::waitForHostEvents() {
@@ -9717,7 +9735,7 @@ bool ProbeLinux::readInotify(Machine& machine, const Descriptor& fd) {
     if (x[8] == 67) { x[0] = uint64_t(-29); return true; }
     auto& instance = *fd.event;
     if (instance.fileEvents.empty()) {
-        if (!(fd.effectiveFlags() & 0x800)) return waitForEvents();
+        if (!(fd.effectiveFlags() & 0x800)) return waitForOnly(fd.event.get());
         x[0] = uint64_t(-11);
         return true;
     }
@@ -9744,11 +9762,24 @@ bool ProbeLinux::readInotify(Machine& machine, const Descriptor& fd) {
 void ProbeLinux::wakePollers(const EventState* changedEvent, bool binderOnly, const SocketState* readableSocket,
                              const std::array<uint64_t, 2>* onlyProcesses) {
     pollersToWake.clear();
+    // NESTVANE_WAKE_REPORT=1: who wakes how many, by the caller's address (for atos), in the report.
+    static const bool wakeReport = std::getenv("NESTVANE_WAKE_REPORT");
+    // NESTVANE_WAKE_ALL=1: as before, threads that have named what they wait for are woken all the same.
+    static const bool wakeAll = std::getenv("NESTVANE_WAKE_ALL");
+    const size_t wakeSlot = wakeReport ? (reinterpret_cast<uintptr_t>(__builtin_return_address(0)) >> 2) % wakeCallers.size() : 0;
     for (const WaitField* field : waitIndex.pollers) {
         const uint64_t tid = field->tid;
         Thread* const waiting = field->thread;
         auto& thread = *waiting;
         if (onlyProcesses && thread.process->id != (*onlyProcesses)[0] && thread.process->id != (*onlyProcesses)[1]) continue;
+        if (thread.waitingOnKnown && !wakeAll && (changedEvent || readableSocket || binderOnly)) {
+            // It waits for things it has named, and Binder is never among them.
+            const void* const changed = changedEvent ? static_cast<const void*>(changedEvent) : readableSocket;
+            if (!changed || std::ranges::find(thread.waitingOn, changed) == thread.waitingOn.end()) {
+                if (wakeReport && !thread.wakesPassedBy++) thread.passedBySince = std::chrono::steady_clock::now();
+                continue;
+            }
+        }
         if (readableSocket) {
             const auto poller = thread.waitingEpoll.lock();
             // A Unix socket send makes only its peer readable.
@@ -9780,10 +9811,48 @@ void ProbeLinux::wakePollers(const EventState* changedEvent, bool binderOnly, co
             if (fd != files.end() && fd->second.binder == binder &&
                 !binderReadable(*binder, thread.process->id, tid)) continue;
         }
+        if (wakeReport && thread.wakesPassedBy) {
+            const auto late = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - thread.passedBySince).count();
+            if (late >= 300 && androidLogObserver)
+                androidLogObserver("Nestvane: late wake-up: process " + std::to_string(thread.process->id) + " thread " + std::to_string(tid) +
+                                   " in call " + std::to_string(thread.saved.x[8]) + " on " + std::to_string(thread.saved.x[0]) + ", " +
+                                   std::to_string(thread.waitingOn.size()) + " named, passed by " + std::to_string(thread.wakesPassedBy) +
+                                   " wake-ups over " + std::to_string(late) + " ms, woken by " +
+                                   (changedEvent ? "an event" : readableSocket ? "a socket" : binderOnly ? "binder" : "a wake-up for all"));
+            thread.wakesPassedBy = 0;
+        }
         pollersToWake.push_back(waiting);
     }
     // Afterwards: a thread that stops waiting leaves the list gone through above.
     for (auto* thread : pollersToWake) thread->wait = Wait::none;
+    if (wakeReport) {
+        auto& caller = wakeCallers[wakeSlot];
+        caller.address = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+        ++caller.calls;
+        caller.woken += pollersToWake.size();
+        caller.plain += !changedEvent && !binderOnly && !readableSocket && !onlyProcesses;
+        if (changedEvent)
+            for (auto* thread : pollersToWake)
+                if (thread->waitingEpoll.expired()) ++wakeByCall[thread->saved.x[8] % wakeByCall.size()];
+    }
+}
+
+std::string ProbeLinux::wakeCallersReport() const {
+    std::vector<const WakeCaller*> order;
+    for (const auto& caller : wakeCallers) if (caller.calls) order.push_back(&caller);
+    if (order.empty()) return {};
+    std::sort(order.begin(), order.end(), [](const auto* a, const auto* b) { return a->woken > b->woken; });
+    std::ostringstream out;
+    out << "  wake-ups by caller (address in the image: calls/threads woken/untargeted):" << std::hex;
+    const auto base = reinterpret_cast<uintptr_t>(_dyld_get_image_header(0));
+    for (size_t index = 0; index < std::min<size_t>(order.size(), 14); ++index)
+        out << " 0x" << order[index]->address - base << std::dec << ":" << order[index]->calls << "/" << order[index]->woken << "/"
+            << order[index]->plain << std::hex;
+    out << std::dec << "\n  woken by an eventfd or timer outside epoll, by call:";
+    for (size_t call = 0; call < wakeByCall.size(); ++call)
+        if (wakeByCall[call] > 1000) out << ' ' << call << ':' << wakeByCall[call];
+    out << '\n';
+    return out.str();
 }
 
 bool ProbeLinux::poll(Machine& machine) {
@@ -9840,10 +9909,30 @@ bool ProbeLinux::poll(Machine& machine) {
     }
     unsigned ready = 0;
     bool watchesHostEvents = false;
+    // What is waited for, for wakePollers, while all of it is of the kinds that can be named.
+    bool sourcesKnown = true;
+    pollSources.clear();
     for (auto& entry : entries) {
         entry.returned = 0;
         if (entry.fd < 0) continue;
         const auto descriptor = descriptors().find(entry.fd);
+        if (sourcesKnown && descriptor != descriptors().end()) {
+            const auto& file = descriptor->second;
+            const void* source = nullptr;
+            if (file.node == Node::processHandle || file.graphics || file.touch || file.node == Node::sound) {
+            } else if (file.pty) {
+                source = &*file.pty;
+            } else if (file.pipe) {
+                source = &*file.pipe;
+            } else if (file.bpfMap) {
+            } else if (file.node == Node::timer || file.node == Node::inotify || file.node == Node::event) {
+                source = file.event.get();
+            } else if (file.binder) {
+            } else if (file.socket && file.socket->hostFd < 0) {
+                source = file.socket.get();
+            }
+            if (source) pollSources.push_back(source); else sourcesKnown = false;
+        }
         if (descriptor == descriptors().end()) {
             entry.returned = 0x20;
         } else if (descriptor->second.node == Node::processHandle) {
@@ -9912,8 +10001,16 @@ bool ProbeLinux::poll(Machine& machine) {
         }
         ready += entry.returned != 0;
     }
-    if (!ready && (!current->deadline || *current->deadline > steady_clock::now()))
-        return watchesHostEvents ? waitForHostEvents() : waitForEvents();
+    if (!ready && (!current->deadline || *current->deadline > steady_clock::now())) {
+        if (watchesHostEvents) return waitForHostEvents();
+        const bool host = hostSocketWait;
+        const bool waiting = waitForEvents();
+        if (sourcesKnown && !host) {
+            current->waitingOn = pollSources;
+            current->waitingOnKnown = true;
+        }
+        return waiting;
+    }
     const auto bytes = std::span(reinterpret_cast<const uint8_t*>(entries.data()), length);
     return complete(!length || machine.write(x[0], bytes) ? ready : uint64_t(-14));
 }

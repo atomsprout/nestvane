@@ -129,6 +129,7 @@ struct ProbeLinux {
     void noteNativeTurnUsed() { current->cpuBound = true; }
     // Whether the current thread's native code may make quick calls itself (NativeCode.hpp, run).
     native::Quick quickCallsNow();
+    std::string wakeCallersReport() const;
     uint64_t nativeOffloads = 0;
     // A thread's turn, in interpreted instructions. A turn of native code is one time slice and counts as this many.
     uint64_t sliceLength = 4096;
@@ -425,6 +426,14 @@ private:
         std::weak_ptr<BinderConnection> waitingBinder;
         uint32_t waitingBinderFd = 0;
         std::weak_ptr<EventState> waitingEpoll;
+        // What a thread in a blocking read or in ppoll waits for, when all of it is known: the pipes, the
+        // sockets of the guest, the eventfds and timers, by address and only for comparing. A wake-up
+        // that names what changed (wakePollers with an argument) passes such a thread by unless it is
+        // in the list; one that names nothing wakes it as before.
+        std::vector<const void*> waitingOn;
+        bool waitingOnKnown = false;
+        uint32_t wakesPassedBy = 0; // NESTVANE_WAKE_REPORT: since it was last woken, and from when
+        std::chrono::steady_clock::time_point passedBySince{};
         std::weak_ptr<WritableFile> waitingRecordFile;
         std::weak_ptr<uint64_t> waitingRecordDescription;
         uint64_t recordLockBlocker = 0;
@@ -478,6 +487,7 @@ private:
         wakePollers(nullptr, true, nullptr, &only);
     }
     bool waitForEvents();
+    bool waitForOnly(const void* source);
     bool waitForHostEvents();
     bool poll(Machine& machine);
     void removeSiblingThreads();
@@ -1359,6 +1369,10 @@ private:
     std::map<uint64_t, ChildExit> childExits;
     WaitIndex waitIndex; // before the threads: they leave it as they go
     std::vector<Thread*> pollersToWake;
+    struct WakeCaller { uintptr_t address = 0; uint64_t calls = 0, woken = 0, plain = 0; };
+    std::vector<const void*> pollSources; // of the ppoll being answered
+    std::array<WakeCaller, 256> wakeCallers{};
+    std::array<uint64_t, 512> wakeByCall{}; // threads woken by an eventfd or timer that are not in epoll, by their call
     std::map<uint64_t, Thread> threads;
     std::map<uint64_t, Process*> processes; // The live threads own each process.
     std::map<std::string, uint64_t, std::less<>> propertyPollers;

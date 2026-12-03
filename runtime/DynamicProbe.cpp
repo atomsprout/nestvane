@@ -400,7 +400,7 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
         intervalUnattributed = 0;
         intervalSyscalls.fill({});
         intervalSyscallSamples = 0;
-        if (nativeExecution) snapshot << native::statistics() << timeReport() << faultSamples << linux.memoryReport(machine);
+        if (nativeExecution) snapshot << native::statistics() << timeReport() << linux.wakeCallersReport() << faultSamples << linux.memoryReport(machine);
         snapshot << linux.workerReport(machine, linux.processId());
         // NESTVANE_INIT_LOG_TAIL=<bytes> keeps more of the guest's log in each snapshot.
         static const size_t androidTailLimit = std::getenv("NESTVANE_INIT_LOG_TAIL")
