@@ -855,6 +855,7 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
                 // every call was itself a tenth of a second of a start, which makes 1.3 million calls.
                 const bool timeCall = nativeExecution && (++timedCalls & 7) == 0;
                 const auto callBegan = timeCall ? steady_clock::now() : steady_clock::time_point{};
+                const uint64_t firstArgument = cpu.x[0];
                 // NESTVANE_TRACE_PROGRAM=<part of a program's path> puts that program's system calls into
                 // the Android log: the number, the first four arguments, and what came back.
                 static const char* const tracedProgram = std::getenv("NESTVANE_TRACE_PROGRAM");
@@ -942,6 +943,21 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
                         const auto spent = (steady_clock::now() - callBegan) * 8;
                         syscallTime += spent;
                         slot.first += spent;
+                        // NESTVANE_SLOW_CALLS=<microseconds> puts the timed calls that took longer into the
+                        // Android log, the first 400: the number, the arguments, what came back.
+                        static const char* const slowText = std::getenv("NESTVANE_SLOW_CALLS");
+                        static const auto slow = microseconds(slowText ? std::atoi(slowText) : 0);
+                        static int slowLogged = 0;
+                        if (slowText && spent >= slow * 8 && slowLogged < 400 && linux.androidLogObserver) {
+                            ++slowLogged;
+                            char line[240];
+                            std::snprintf(line, sizeof line, "Nestvane: slow call %llu in PID %llu: %lld us, arguments %llx %llx %llx %llx %llx %llx, gave %llx",
+                                          (unsigned long long)syscall, (unsigned long long)linux.processId(),
+                                          (long long)duration_cast<microseconds>(spent).count() / 8, (unsigned long long)firstArgument,
+                                          (unsigned long long)cpu.x[1], (unsigned long long)cpu.x[2], (unsigned long long)cpu.x[3],
+                                          (unsigned long long)cpu.x[4], (unsigned long long)cpu.x[5], (unsigned long long)cpu.x[0]);
+                            linux.androidLogObserver(line);
+                        }
                     }
                 }
                 if (timeSyscall) {
