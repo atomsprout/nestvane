@@ -178,6 +178,8 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
         // And the commonest (one call in eight is counted and timed): what is worth doing without the main loop.
         std::partial_sort(order.begin(), order.begin() + 16, order.end(),
                           [&](size_t a, size_t b) { return syscallCost[a].second > syscallCost[b].second; });
+        out << "; data commits " << linux.dataSyncs << " in " << duration_cast<milliseconds>(linux.dataSyncTime).count()
+            << " ms, longest " << duration_cast<milliseconds>(linux.dataSyncLongest).count() << " ms";
         out << "; commonest calls:";
         for (size_t index = 0; index < 16; ++index)
             out << " " << order[index] << ":" << syscallCost[order[index]].second << "/"

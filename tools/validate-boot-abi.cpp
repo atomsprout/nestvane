@@ -7950,6 +7950,28 @@ int main() {
             const auto file = invoke(reopened, 56, {atCwd, secondPath, 0});
             assert(file < 256 && invoke(reopened, 63, {file, payload, 8}) == 8 && load(payload) == 99);
             assert(invoke(writer, 215, {shared, pageSize}) == 0);
+            // Unmapped, the file is written once more (it may have been written to the end), then left
+            // alone; a file written with a call is written by the next commit and no other.
+            const auto clear = [&] { assert(sqlite3_exec(raw, "DELETE FROM file_writes", nullptr, nullptr, nullptr) == SQLITE_OK); };
+            assert(machine.store64(payload, 99));
+            clear();
+            assert(writer.syncData() && writer.syncData() && writes().empty());
+            assert(machine.store64(payload, 7) && invoke(writer, 68, {unchanged, payload, 8, 0}) == 8);
+            assert(writer.syncData() && writes() == std::vector<std::string>{"/data/unchanged"});
+            clear();
+            assert(writer.syncData() && writes().empty());
+            // The same of files that were read from the store: one that is written after that is saved.
+            ProbeLinux third(1, 0);
+            third.mountData(databasePath);
+            const auto again = invoke(third, 56, {atCwd, firstPath, 2});
+            assert(again < 256 && invoke(third, 63, {again, payload, 8}) == 8 && load(payload) == 7);
+            assert(third.syncData() && writes().empty());
+            assert(machine.store64(payload, 8) && invoke(third, 68, {again, payload, 8, 0}) == 8);
+            assert(third.syncData() && writes() == std::vector<std::string>{"/data/unchanged"});
+            ProbeLinux fourth(1, 0);
+            fourth.mountData(databasePath);
+            const auto last = invoke(fourth, 56, {atCwd, firstPath, 0});
+            assert(last < 256 && invoke(fourth, 63, {last, payload, 8}) == 8 && load(payload) == 8);
         }
 
         {

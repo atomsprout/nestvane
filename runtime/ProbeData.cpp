@@ -140,6 +140,7 @@ void ProbeLinux::mountData(const std::string& databasePath) {
     decltype(directories) loadedDirectories{{"/data", {0771, 1000, 1000, "u:object_r:system_data_root_file:s0"}}};
     decltype(writableFiles) loadedFiles;
     decltype(links) loadedLinks;
+    decltype(savedRows) loadedRows;
     std::set<uint64_t> inodes;
     uint64_t bytesTotal = 0, nextPersistentInode = nextInode;
     // What is already stored is loaded whatever is free now: only more than the whole volume is wrong.
@@ -195,6 +196,12 @@ void ProbeLinux::mountData(const std::string& databasePath) {
                 compactData = true;
             }
             dataFilesDirectory.clear();
+            // What was just read is what the store holds, while the bytes stay in it.
+            if (!file->storage->pages.backed() && !file->storage->pages.exact()) {
+                file->storage->changed = false;
+                loadedRows.insert_or_assign(std::string(path), SavedRow{uint64_t(inode), bytes.size(), uint32_t(mode), uint32_t(uid),
+                                                                        uint32_t(gid), std::vector<uint8_t>(label.begin(), label.end())});
+            }
             loadedFiles.emplace(path, std::move(file));
             nextPersistentInode = std::max(nextPersistentInode, uint64_t(inode) + 1);
         } else if (kind == 3 && inode >= 65536 && inode < INT64_MAX - 4096 && bytes.size() == sizeof(uint64_t) &&
@@ -392,6 +399,7 @@ void ProbeLinux::mountData(const std::string& databasePath) {
     dataFilesDirectory = filesDirectory;
     directories.merge(loadedDirectories);
     writableFiles.merge(loadedFiles);
+    savedRows = std::move(loadedRows);
     links.merge(loadedLinks);
     nextInode = nextPersistentInode;
     dataGeneration = generation;
@@ -410,6 +418,10 @@ bool ProbeLinux::syncData() {
     auto* database = dataDatabase;
     if (!execute(database, "BEGIN IMMEDIATE")) return false;
     std::set<std::string_view> externalFiles;
+    decltype(savedRows) rowsNow;
+    std::vector<std::shared_ptr<WritableFile>> written;
+    // NESTVANE_SYNC_EVERY_FILE=1 writes every file each time, as before, for comparison.
+    static const bool everyFile = std::getenv("NESTVANE_SYNC_EVERY_FILE");
     const auto write = [&] {
         auto check = prepare(database, "SELECT generation FROM state WHERE singleton=1");
         if (!check || sqlite3_step(check.get()) != SQLITE_ROW ||
@@ -480,8 +492,11 @@ bool ProbeLinux::syncData() {
                 sqlite3_bind_text(seen.get(), 1, path.data(), int(path.size()), SQLITE_TRANSIENT) == SQLITE_OK &&
                 sqlite3_step(seen.get()) == SQLITE_DONE;
         };
+        const auto t0 = std::chrono::steady_clock::now();
+        uint64_t nDirs = 0, nFiles = 0, nBytes = 0;
         for (const auto& [path, directory] : directories) {
             if (!dataPath(path)) continue;
+            ++nDirs;
             const auto& context = directory.securityContext;
             if (!row(path, 0, directory.mode, directory.uid, directory.gid, 0, {},
                      {reinterpret_cast<const uint8_t*>(context.data()), context.size()}) ||
@@ -494,8 +509,10 @@ bool ProbeLinux::syncData() {
                  sqlite3_step(marker.get()) != SQLITE_DONE)) return false;
             if (!writeAttributes(directoryAttributes.get(), path, directory.userAttributes)) return false;
         }
+        const auto t1 = std::chrono::steady_clock::now();
         for (const auto& [path, file] : writableFiles) {
             if (!dataPath(path)) continue;
+            ++nFiles;
             const auto attribute = file->attributes.find("security.selinux");
             const auto label = attribute == file->attributes.end() ? std::span<const uint8_t>{} :
                                std::span<const uint8_t>(attribute->second);
@@ -506,6 +523,23 @@ bool ProbeLinux::syncData() {
             const auto content = exact ? std::span<const uint8_t>{} :
                                  external ? std::span(reinterpret_cast<const uint8_t*>(&size), sizeof(size)) :
                                  std::span<const uint8_t>(file->storage->pages).first(size);
+            if (!exact && !external) {
+                SavedRow now{file->inode, size, file->mode, file->uid, file->gid, {label.begin(), label.end()}};
+                const auto saved = savedRows.find(path);
+                const bool same = !everyFile && !file->storage->changed && saved != savedRows.end() && saved->second == now;
+                rowsNow.insert_or_assign(path, std::move(now));
+                if (same) {
+                    // The record stays as it is: only that the path still exists is noted.
+                    if (sqlite3_reset(seen.get()) != SQLITE_OK ||
+                        sqlite3_bind_text(seen.get(), 1, path.data(), int(path.size()), SQLITE_TRANSIENT) != SQLITE_OK ||
+                        sqlite3_step(seen.get()) != SQLITE_DONE || !writeTimes(path, file->times) ||
+                        !writeAcl(path, false, file->accessAcl) ||
+                        !writeAttributes(fileAttributes.get(), path, file->userAttributes)) return false;
+                    continue;
+                }
+                written.push_back(file);
+            }
+            nBytes += content.size();
             if (!row(path, exact ? 4 : external ? 3 : 1, file->mode, file->uid, file->gid, file->inode, content, label) ||
                 !writeTimes(path, file->times) || !writeAcl(path, false, file->accessAcl) ||
                 !writeAttributes(fileAttributes.get(), path, file->userAttributes)) return false;
@@ -516,13 +550,32 @@ bool ProbeLinux::syncData() {
                                      {reinterpret_cast<const uint8_t*>(link.securityContext.data()),
                                       link.securityContext.size()})) return false;
         }
-        return execute(database, "DELETE FROM entries WHERE path NOT IN (SELECT path FROM live_entries);"
+        const auto t2 = std::chrono::steady_clock::now();
+        const bool ok = execute(database, "DELETE FROM entries WHERE path NOT IN (SELECT path FROM live_entries);"
                                  "UPDATE state SET generation=generation+1 WHERE singleton=1");
+        const auto t3 = std::chrono::steady_clock::now();
+        const auto ms = [](auto d) { return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(d).count()); };
+        if (androidLogObserver && std::getenv("NESTVANE_SYNC_REPORT"))
+            androidLogObserver("Nestvane: data commit: " + std::to_string(nDirs) + " directories " + ms(t1 - t0) + " ms, " +
+                               std::to_string(nFiles) + " files with " + std::to_string(nBytes) + " bytes and links " + ms(t2 - t1) +
+                               " ms, removing " + ms(t3 - t2) + " ms");
+        return ok;
     };
-    if (!write() || !execute(database, "COMMIT")) {
+    const auto beforeWrite = std::chrono::steady_clock::now();
+    const bool wrote = write();
+    const auto beforeCommit = std::chrono::steady_clock::now();
+    if (!wrote || !execute(database, "COMMIT")) {
         execute(database, "ROLLBACK");
         return false;
     }
+    savedRows = std::move(rowsNow);
+    // A file that is mapped may be written through the mapping at any time: it stays changed.
+    for (const auto& file : written) file->storage->changed = file->storage.use_count() > 1;
+    if (androidLogObserver && std::getenv("NESTVANE_SYNC_REPORT"))
+        androidLogObserver("Nestvane: data commit: written in " +
+                           std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(beforeCommit - beforeWrite).count()) +
+                           " ms, COMMIT " + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - beforeCommit).count()) + " ms");
     ++dataGeneration;
     // The files of large files that are gone: no record names them any more.
     if (!dataFilesDirectory.empty())

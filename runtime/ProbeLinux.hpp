@@ -70,6 +70,19 @@ struct ProbeLinux {
     bool syncDataSoon();
     std::chrono::steady_clock::time_point lastDataSync{};
     bool dataSyncPending = false;
+    // What the data volume's store holds for each file whose bytes are in it, as of the last commit:
+    // a file that is the same and whose bytes have not changed since is not written again (a commit
+    // used to copy and compare every file's bytes, 187 MB and 120 ms with ten apps installed).
+    struct SavedRow {
+        uint64_t inode = 0, size = 0;
+        uint32_t mode = 0, uid = 0, gid = 0;
+        std::vector<uint8_t> label;
+        bool operator==(const SavedRow&) const = default;
+    };
+    std::unordered_map<std::string, SavedRow> savedRows;
+    // Commits of the data volume made: how many, their time in all and the longest (for the report).
+    uint64_t dataSyncs = 0;
+    std::chrono::steady_clock::duration dataSyncTime{}, dataSyncLongest{};
     // With native memory, every process gets a guest address space and its private lazy memory lives
     // there (NESTVANE_NATIVE_MEMORY in the environment turns it on; it needs 16 KiB guest pages).
     void setNativeMemory(bool enabled) { nativeMemory = enabled; }

@@ -123,6 +123,10 @@ struct SharedFileBytes {
     struct Placement { std::weak_ptr<GuestSpace> space; uint64_t address, offset, length; };
     std::vector<Placement> placements;
     uint64_t placedMoves = 0;
+    // The bytes or their number may be other than what the data volume's store holds: set by every
+    // write, change of size and shared mapping that can be written, cleared by a commit that wrote
+    // them while nothing but the file itself held the storage (a mapping does).
+    bool changed = true;
     // Maps part of the storage at an address of a guest address space, shared with every other user.
     bool place(const std::shared_ptr<GuestSpace>& space, uint64_t address, uint64_t offset, uint64_t length);
     // Forgets the placements in a range that has been unmapped.

@@ -1977,6 +1977,7 @@ uint64_t ProbeLinux::resize(const WritableFile& file, uint64_t size) {
     if ((size < file.storage->size && (file.seals & sealShrink)) ||
         (size > file.storage->size && (file.seals & sealGrow))) return uint64_t(-1);
     if (size > (file.persistent || file.memoryFile ? maxDataFileBytes : maxGuestFileBytes)) return uint64_t(-27);
+    file.storage->changed = true;
     const auto pages = pageAlignedLength(size);
     if (pages > file.storage->pages.size()) {
         uint64_t allocated = 0;
@@ -2031,6 +2032,7 @@ void ProbeLinux::markFileModified(WritableFile& file) const {
 }
 
 uint64_t ProbeLinux::writeFileBytes(WritableFile& file, uint64_t offset, std::span<const uint8_t> bytes) {
+    file.storage->changed = true;
     if (offset + bytes.size() > file.storage->size) {
         // An input mapping may share the output storage, whose allocation can move.
         const std::vector<uint8_t> copy(bytes.begin(), bytes.end());
@@ -6615,6 +6617,8 @@ uint64_t ProbeLinux::map(Machine& machine) {
             if (sealed && (x[2] & 2)) return uint64_t(-1);
             if (atAddress) changeRange(machine, start, end, {});
             else nextMapping = std::max(nextMapping, end);
+            // Written through the mapping, the bytes change without a call: the next commits write them.
+            if (!sealed && (fd.flags & 3)) fd.temporary->storage->changed = true;
             machine.insertSegment({start, {}, guestFlags(x[2]), length, false,
                                         fd.temporary->storage, x[5], false, sealed || !(fd.flags & 3), false, true});
             return start;
@@ -9545,6 +9549,9 @@ bool ProbeLinux::syncDataSoon() {
     dataUnsaved = false;
     const bool done = syncData();
     lastDataSync = std::chrono::steady_clock::now();
+    ++dataSyncs;
+    dataSyncTime += lastDataSync - now;
+    dataSyncLongest = std::max(dataSyncLongest, lastDataSync - now);
     return done;
 }
 
