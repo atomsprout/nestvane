@@ -1604,6 +1604,8 @@ service nestvane-trim /system/bin/sh /system/etc/nestvane/trim.sh
         linux.holdSyncWhileStarting = true;
         // NESTVANE_NO_TIMED_SYNC=1 leaves the timed commit out, for comparing.
         linux.timedSync = !std::getenv("NESTVANE_NO_TIMED_SYNC");
+        // NESTVANE_SYNC_INLINE=1 writes the store on the main loop, as before, for comparison.
+        linux.commitsBeside = !std::getenv("NESTVANE_SYNC_INLINE");
         linux.imageOpened = noteImageOpened;
         linux.imageFileMapped = imageFileMapped;
         for (const auto& [path, file] : files) linux.mount(path, file.bytes());

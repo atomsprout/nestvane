@@ -17,6 +17,7 @@
 #include "Ext4.hpp"
 
 #include <stop_token>
+#include <future>
 #include <unordered_map>
 #include <mutex>
 #include <condition_variable>
@@ -80,6 +81,15 @@ struct ProbeLinux {
         bool operator==(const SavedRow&) const = default;
     };
     std::unordered_map<std::string, SavedRow> savedRows;
+    struct DataSnapshot;
+    std::shared_ptr<DataSnapshot> takeDataSnapshot();
+    static bool writeDataSnapshot(sqlite3* database, DataSnapshot& snapshot);
+    bool finishDataWrite(DataSnapshot& snapshot, bool written);
+    bool settleDataWrite(bool wait);
+    void syncDataBeside();
+    // The commit whose store is being written on another thread, and that thread's answer.
+    std::shared_ptr<DataSnapshot> dataWriting;
+    std::future<bool> dataWritten;
     // Commits of the data volume made: how many, their time in all and the longest (for the report).
     uint64_t dataSyncs = 0;
     std::chrono::steady_clock::duration dataSyncTime{}, dataSyncLongest{};
@@ -315,6 +325,8 @@ struct ProbeLinux {
     // commit) or at the latest half a minute after it. Without it, what an app wrote and did not fsync
     // was lost when iOS ended Nestvane in the background.
     bool timedSync = false;
+    // Commits asked for by fsync and by the timer write the store beside the main loop.
+    bool commitsBeside = false;
     mutable bool dataUnsaved = false;
     struct AllocationKnown { uint64_t bytes = 0; std::chrono::steady_clock::time_point at{}; bool valid = false; };
     mutable AllocationKnown allocationKnown[2];  // of the files that are not kept, and of those that are (resize)

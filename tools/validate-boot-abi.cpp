@@ -7972,6 +7972,19 @@ int main() {
             fourth.mountData(databasePath);
             const auto last = invoke(fourth, 56, {atCwd, firstPath, 0});
             assert(last < 256 && invoke(fourth, 63, {last, payload, 8}) == 8 && load(payload) == 8);
+            // With the store written beside the main loop, fsync only starts the commit; what is written
+            // while it runs is the next commit's, and a commit made on the main loop waits for it.
+            fourth.commitsBeside = true;
+            const auto beside = invoke(fourth, 56, {atCwd, firstPath, 2});
+            assert(beside < 256 && machine.store64(payload, 21) && invoke(fourth, 68, {beside, payload, 8, 0}) == 8);
+            assert(invoke(fourth, 82, {beside}) == 0);
+            assert(machine.store64(payload, 22) && invoke(fourth, 68, {beside, payload, 8, 8}) == 8);
+            assert(fourth.syncData());
+            ProbeLinux fifth(1, 0);
+            fifth.mountData(databasePath);
+            const auto both = invoke(fifth, 56, {atCwd, firstPath, 0});
+            assert(both < 256 && invoke(fifth, 63, {both, payload, 8}) == 8 && load(payload) == 21);
+            assert(invoke(fifth, 63, {both, payload, 8}) == 8 && load(payload) == 22);
         }
 
         {

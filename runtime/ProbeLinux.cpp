@@ -7505,6 +7505,7 @@ bool ProbeLinux::switchThread(Machine& machine, std::chrono::steady_clock::time_
     updateTimers();
     // Without a timer to wait for, there is still the end of a run on a worker.
     while (!runnable && (nextDeadline || native::outstanding()) && now < deadline && !stop.stop_requested()) {
+        if (dataWriting) settleDataWrite(false);
         if (dataSyncPending && now - lastDataSync >= seconds(2)) syncDataSoon();
         // Nothing can run now: the moment to commit what was written without an fsync (timedSync).
         else if (timedSync && dataUnsaved && now - lastDataSync >= seconds(10)) syncDataSoon();
@@ -9538,6 +9539,11 @@ bool ProbeLinux::waitChild(Machine& machine) {
 // the volume, so what a stop in between loses is the last two seconds, as after a power cut.
 bool ProbeLinux::syncDataSoon() {
     const auto now = std::chrono::steady_clock::now();
+    // One commit at a time: while the store is being written, the next one waits.
+    if (!settleDataWrite(false)) {
+        dataSyncPending = true;
+        return true;
+    }
     // Not while Android starts either: a start asks some four times, 40 ms each on the main loop, and
     // what a stop during the start would lose is that start's own writing. The first commit comes
     // when the home screen is up, or after the half minute that apps are held back at most.
@@ -9547,7 +9553,9 @@ bool ProbeLinux::syncDataSoon() {
     }
     dataSyncPending = false;
     dataUnsaved = false;
-    const bool done = syncData();
+    bool done = true;
+    if (commitsBeside) syncDataBeside();
+    else done = syncData();
     lastDataSync = std::chrono::steady_clock::now();
     ++dataSyncs;
     dataSyncTime += lastDataSync - now;

@@ -55,15 +55,11 @@ std::string_view columnBytes(sqlite3_stmt* cursor, int index) {
     return text ? std::string_view(text, size_t(sqlite3_column_bytes(cursor, index))) : std::string_view{};
 }
 
-bool bindBytes(sqlite3_stmt* cursor, int index, std::span<const uint8_t> bytes) {
-    return (bytes.empty() ? sqlite3_bind_zeroblob(cursor, index, 0) :
-            sqlite3_bind_blob(cursor, index, bytes.data(), int(bytes.size()), SQLITE_TRANSIENT)) == SQLITE_OK;
-}
-
 } // namespace
 
 ProbeLinux::~ProbeLinux() {
     if (graphicsDma) graphicsDma->stop();
+    if (dataWriting) dataWritten.wait();
     if (dataDatabase) sqlite3_close(dataDatabase);
 }
 
@@ -413,27 +409,117 @@ void ProbeLinux::mountData(const std::string& databasePath) {
     ++group.generation;
 }
 
-bool ProbeLinux::syncData() {
-    if (!dataDatabase) return true;
-    auto* database = dataDatabase;
-    if (!execute(database, "BEGIN IMMEDIATE")) return false;
-    std::set<std::string_view> externalFiles;
-    decltype(savedRows) rowsNow;
+// All that a commit of the data volume writes, taken on the main loop; the store is written from it,
+// on the main loop or beside it.
+struct ProbeLinux::DataSnapshot {
+    struct Entry {
+        std::string path;
+        int kind = 0;  // 0 directory, 1 file with its bytes, 2 link, 3 file in a host file, 4 file that is a host file
+        uint32_t mode = 0, uid = 0, gid = 0;
+        uint64_t inode = 0;
+        // False for a file that is in the store as it is: only that the path exists is noted.
+        bool row = true;
+        std::vector<uint8_t> bytes, label, accessAcl, defaultAcl;
+        GuestInodeTimes times{};
+        std::optional<uint8_t> restorecon;
+        std::vector<std::pair<std::string, std::vector<uint8_t>>> attributes;
+    };
+    int64_t generation = 0;
+    std::vector<Entry> entries;
+    bool compact = false;
+    // For the main loop once the store is written.
+    decltype(ProbeLinux::savedRows) rows;
     std::vector<std::shared_ptr<WritableFile>> written;
+    std::vector<std::string> retired;
+    std::set<std::string> external;
+    uint64_t directories = 0, files = 0, bytes = 0;
+    std::chrono::steady_clock::duration taking{}, writing{};
+};
+
+std::shared_ptr<ProbeLinux::DataSnapshot> ProbeLinux::takeDataSnapshot() {
+    const auto began = std::chrono::steady_clock::now();
+    auto snapshot = std::make_shared<DataSnapshot>();
+    snapshot->generation = dataGeneration;
+    snapshot->compact = std::exchange(compactData, false);
     // NESTVANE_SYNC_EVERY_FILE=1 writes every file each time, as before, for comparison.
     static const bool everyFile = std::getenv("NESTVANE_SYNC_EVERY_FILE");
+    const auto bytesOf = [](std::string_view text) { return std::vector<uint8_t>(text.begin(), text.end()); };
+    for (const auto& [path, directory] : directories) {
+        if (!dataPath(path)) continue;
+        ++snapshot->directories;
+        auto& entry = snapshot->entries.emplace_back();
+        entry.path = path;
+        entry.mode = directory.mode, entry.uid = directory.uid, entry.gid = directory.gid;
+        entry.label = bytesOf(directory.securityContext);
+        entry.times = directory.times;
+        if (!directory.accessAcl.empty()) entry.accessAcl = directory.accessAcl.encode();
+        if (!directory.defaultAcl.empty()) entry.defaultAcl = directory.defaultAcl.encode();
+        entry.restorecon = directory.restoreconInProgress;
+        entry.attributes.assign(directory.userAttributes.begin(), directory.userAttributes.end());
+    }
+    for (const auto& [path, file] : writableFiles) {
+        if (!dataPath(path)) continue;
+        ++snapshot->files;
+        const auto attribute = file->attributes.find("security.selinux");
+        const uint64_t size = file->storage->size;
+        const bool exact = file->storage->pages.exact();
+        const bool external = file->storage->pages.backed() && !exact;
+        if (external) snapshot->external.insert(file->storage->pages.backingFile());
+        auto& entry = snapshot->entries.emplace_back();
+        entry.path = path;
+        entry.kind = exact ? 4 : external ? 3 : 1;
+        entry.mode = file->mode, entry.uid = file->uid, entry.gid = file->gid, entry.inode = file->inode;
+        if (attribute != file->attributes.end()) entry.label = attribute->second;
+        entry.times = file->times;
+        if (!file->accessAcl.empty()) entry.accessAcl = file->accessAcl.encode();
+        entry.attributes.assign(file->userAttributes.begin(), file->userAttributes.end());
+        if (external) {
+            entry.bytes.assign(reinterpret_cast<const uint8_t*>(&size), reinterpret_cast<const uint8_t*>(&size) + sizeof(size));
+        } else if (!exact) {
+            SavedRow now{file->inode, size, file->mode, file->uid, file->gid, entry.label};
+            const auto saved = savedRows.find(path);
+            entry.row = everyFile || file->storage->changed || saved == savedRows.end() || saved->second != now;
+            snapshot->rows.insert_or_assign(path, std::move(now));
+            if (entry.row) {
+                const auto content = std::span<const uint8_t>(std::as_const(file->storage->pages)).first(size);
+                entry.bytes.assign(content.begin(), content.end());
+                snapshot->bytes += size;
+                snapshot->written.push_back(file);
+                // What is written from here on is the next commit's. A file that is mapped may be
+                // written through the mapping at any time: it stays changed.
+                file->storage->changed = file->storage.use_count() > 1;
+            }
+        }
+    }
+    for (const auto& [path, link] : links) {
+        if (!dataPath(path)) continue;
+        auto& entry = snapshot->entries.emplace_back();
+        entry.path = path;
+        entry.kind = 2;
+        entry.bytes = bytesOf(link.target);
+        entry.label = bytesOf(link.securityContext);
+    }
+    // The files of large files that are gone by now: this commit's records do not name them.
+    if (!dataFilesDirectory.empty()) snapshot->retired = SharedBuffer::takeRetired(dataFilesDirectory + "/");
+    snapshot->taking = std::chrono::steady_clock::now() - began;
+    return snapshot;
+}
+
+// Writes a snapshot to the store. Uses nothing of the kernel layer: it may run beside the main loop.
+bool ProbeLinux::writeDataSnapshot(sqlite3* database, DataSnapshot& snapshot) {
+    const auto began = std::chrono::steady_clock::now();
+    if (!execute(database, "BEGIN IMMEDIATE")) return false;
     const auto write = [&] {
         auto check = prepare(database, "SELECT generation FROM state WHERE singleton=1");
         if (!check || sqlite3_step(check.get()) != SQLITE_ROW ||
-            sqlite3_column_int64(check.get(), 0) != dataGeneration || dataGeneration == INT64_MAX - 1)
+            sqlite3_column_int64(check.get(), 0) != snapshot.generation || snapshot.generation == INT64_MAX - 1)
             return false;
         check.reset();
         if (!execute(database, "DELETE FROM live_entries; DELETE FROM restorecon_progress; DELETE FROM inode_times;"
                                "DELETE FROM directory_user_attributes; DELETE FROM file_user_attributes;"
                                "DELETE FROM inode_acls;"))
             return false;
-        // Avoid rewriting unchanged file payloads on every guest fsync. Compare
-        // the bytes as well as metadata because a shared mapping can write them.
+        // A record that is the same is left alone: compared by its bytes too.
         auto insert = prepare(database,
             "INSERT INTO entries VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET "
             "kind=excluded.kind, mode=excluded.mode, uid=excluded.uid, gid=excluded.gid, "
@@ -448,141 +534,116 @@ bool ProbeLinux::syncData() {
         auto acls = prepare(database, "INSERT INTO inode_acls VALUES(?,?,?)");
         if (!insert || !seen || !marker || !inodeTimes || !directoryAttributes || !fileAttributes || !acls)
             return false;
-        const auto writeAttributes = [&](sqlite3_stmt* cursor, const std::string& path, const auto& attributes) {
-            for (const auto& [name, value] : attributes) {
-                if (sqlite3_reset(cursor) != SQLITE_OK ||
-                    sqlite3_bind_text(cursor, 1, path.data(), int(path.size()), SQLITE_TRANSIENT) != SQLITE_OK ||
-                    sqlite3_bind_text(cursor, 2, name.data(), int(name.size()), SQLITE_TRANSIENT) != SQLITE_OK ||
-                    !bindBytes(cursor, 3, value) || sqlite3_step(cursor) != SQLITE_DONE) return false;
+        const auto text = [](sqlite3_stmt* cursor, int index, const std::string& value) {
+            return sqlite3_bind_text(cursor, index, value.data(), int(value.size()), SQLITE_STATIC) == SQLITE_OK;
+        };
+        const auto blob = [](sqlite3_stmt* cursor, int index, const std::vector<uint8_t>& value) {
+            return (value.empty() ? sqlite3_bind_zeroblob(cursor, index, 0)
+                                  : sqlite3_bind_blob(cursor, index, value.data(), int(value.size()), SQLITE_STATIC)) == SQLITE_OK;
+        };
+        for (const auto& entry : snapshot.entries) {
+            const auto& path = entry.path;
+            if (entry.row) {
+                auto* cursor = insert.get();
+                if (sqlite3_reset(cursor) != SQLITE_OK || !text(cursor, 1, path) ||
+                    sqlite3_bind_int(cursor, 2, entry.kind) != SQLITE_OK || sqlite3_bind_int64(cursor, 3, entry.mode) != SQLITE_OK ||
+                    sqlite3_bind_int64(cursor, 4, entry.uid) != SQLITE_OK || sqlite3_bind_int64(cursor, 5, entry.gid) != SQLITE_OK ||
+                    sqlite3_bind_int64(cursor, 6, int64_t(entry.inode)) != SQLITE_OK || !blob(cursor, 7, entry.bytes) ||
+                    !blob(cursor, 8, entry.label) || sqlite3_step(cursor) != SQLITE_DONE)
+                    return false;
             }
-            return true;
-        };
-        const auto writeAcl = [&](const std::string& path, bool defaults, const PosixAcl& acl) {
-            if (acl.empty()) return true;
-            const auto value = acl.encode();
-            auto* cursor = acls.get();
-            return sqlite3_reset(cursor) == SQLITE_OK &&
-                sqlite3_bind_text(cursor, 1, path.data(), int(path.size()), SQLITE_TRANSIENT) == SQLITE_OK &&
-                sqlite3_bind_int(cursor, 2, defaults) == SQLITE_OK &&
-                bindBytes(cursor, 3, value) && sqlite3_step(cursor) == SQLITE_DONE;
-        };
-        const auto writeTimes = [&](const std::string& path, const GuestInodeTimes& times) {
-            if (times == GuestInodeTimes{}) return true;
-            auto* cursor = inodeTimes.get();
-            if (sqlite3_reset(cursor) != SQLITE_OK ||
-                sqlite3_bind_text(cursor, 1, path.data(), int(path.size()), SQLITE_TRANSIENT) != SQLITE_OK)
+            if (sqlite3_reset(seen.get()) != SQLITE_OK || !text(seen.get(), 1, path) || sqlite3_step(seen.get()) != SQLITE_DONE)
                 return false;
-            for (unsigned i = 0; i < times.size(); ++i)
-                if (sqlite3_bind_int64(cursor, i + 2, times[i]) != SQLITE_OK) return false;
-            return sqlite3_step(cursor) == SQLITE_DONE;
-        };
-        const auto row = [&](const std::string& path, int kind, uint32_t mode, uint32_t uid, uint32_t gid, uint64_t inode,
-                             std::span<const uint8_t> bytes = {}, std::span<const uint8_t> label = {}) {
-            auto* cursor = insert.get();
-            return sqlite3_reset(cursor) == SQLITE_OK &&
-                sqlite3_bind_text(cursor, 1, path.data(), int(path.size()), SQLITE_TRANSIENT) == SQLITE_OK &&
-                sqlite3_bind_int(cursor, 2, kind) == SQLITE_OK &&
-                sqlite3_bind_int64(cursor, 3, mode) == SQLITE_OK &&
-                sqlite3_bind_int64(cursor, 4, uid) == SQLITE_OK &&
-                sqlite3_bind_int64(cursor, 5, gid) == SQLITE_OK &&
-                sqlite3_bind_int64(cursor, 6, inode) == SQLITE_OK &&
-                bindBytes(cursor, 7, bytes) && bindBytes(cursor, 8, label) &&
-                sqlite3_step(cursor) == SQLITE_DONE &&
-                sqlite3_reset(seen.get()) == SQLITE_OK &&
-                sqlite3_bind_text(seen.get(), 1, path.data(), int(path.size()), SQLITE_TRANSIENT) == SQLITE_OK &&
-                sqlite3_step(seen.get()) == SQLITE_DONE;
-        };
-        const auto t0 = std::chrono::steady_clock::now();
-        uint64_t nDirs = 0, nFiles = 0, nBytes = 0;
-        for (const auto& [path, directory] : directories) {
-            if (!dataPath(path)) continue;
-            ++nDirs;
-            const auto& context = directory.securityContext;
-            if (!row(path, 0, directory.mode, directory.uid, directory.gid, 0, {},
-                     {reinterpret_cast<const uint8_t*>(context.data()), context.size()}) ||
-                !writeTimes(path, directory.times) || !writeAcl(path, false, directory.accessAcl) ||
-                !writeAcl(path, true, directory.defaultAcl)) return false;
-            if (directory.restoreconInProgress &&
-                (sqlite3_reset(marker.get()) != SQLITE_OK ||
-                 sqlite3_bind_text(marker.get(), 1, path.data(), int(path.size()), SQLITE_TRANSIENT) != SQLITE_OK ||
-                 sqlite3_bind_int(marker.get(), 2, *directory.restoreconInProgress) != SQLITE_OK ||
-                 sqlite3_step(marker.get()) != SQLITE_DONE)) return false;
-            if (!writeAttributes(directoryAttributes.get(), path, directory.userAttributes)) return false;
-        }
-        const auto t1 = std::chrono::steady_clock::now();
-        for (const auto& [path, file] : writableFiles) {
-            if (!dataPath(path)) continue;
-            ++nFiles;
-            const auto attribute = file->attributes.find("security.selinux");
-            const auto label = attribute == file->attributes.end() ? std::span<const uint8_t>{} :
-                               std::span<const uint8_t>(attribute->second);
-            const uint64_t size = file->storage->size;
-            const bool exact = file->storage->pages.exact();
-            const bool external = file->storage->pages.backed() && !exact;
-            if (external) externalFiles.insert(file->storage->pages.backingFile());
-            const auto content = exact ? std::span<const uint8_t>{} :
-                                 external ? std::span(reinterpret_cast<const uint8_t*>(&size), sizeof(size)) :
-                                 std::span<const uint8_t>(file->storage->pages).first(size);
-            if (!exact && !external) {
-                SavedRow now{file->inode, size, file->mode, file->uid, file->gid, {label.begin(), label.end()}};
-                const auto saved = savedRows.find(path);
-                const bool same = !everyFile && !file->storage->changed && saved != savedRows.end() && saved->second == now;
-                rowsNow.insert_or_assign(path, std::move(now));
-                if (same) {
-                    // The record stays as it is: only that the path still exists is noted.
-                    if (sqlite3_reset(seen.get()) != SQLITE_OK ||
-                        sqlite3_bind_text(seen.get(), 1, path.data(), int(path.size()), SQLITE_TRANSIENT) != SQLITE_OK ||
-                        sqlite3_step(seen.get()) != SQLITE_DONE || !writeTimes(path, file->times) ||
-                        !writeAcl(path, false, file->accessAcl) ||
-                        !writeAttributes(fileAttributes.get(), path, file->userAttributes)) return false;
-                    continue;
-                }
-                written.push_back(file);
+            if (entry.times != GuestInodeTimes{}) {
+                auto* cursor = inodeTimes.get();
+                if (sqlite3_reset(cursor) != SQLITE_OK || !text(cursor, 1, path)) return false;
+                for (unsigned i = 0; i < entry.times.size(); ++i)
+                    if (sqlite3_bind_int64(cursor, i + 2, entry.times[i]) != SQLITE_OK) return false;
+                if (sqlite3_step(cursor) != SQLITE_DONE) return false;
             }
-            nBytes += content.size();
-            if (!row(path, exact ? 4 : external ? 3 : 1, file->mode, file->uid, file->gid, file->inode, content, label) ||
-                !writeTimes(path, file->times) || !writeAcl(path, false, file->accessAcl) ||
-                !writeAttributes(fileAttributes.get(), path, file->userAttributes)) return false;
+            for (const auto* acl : {&entry.accessAcl, &entry.defaultAcl}) {
+                if (acl->empty()) continue;
+                auto* cursor = acls.get();
+                if (sqlite3_reset(cursor) != SQLITE_OK || !text(cursor, 1, path) ||
+                    sqlite3_bind_int(cursor, 2, acl == &entry.defaultAcl) != SQLITE_OK || !blob(cursor, 3, *acl) ||
+                    sqlite3_step(cursor) != SQLITE_DONE)
+                    return false;
+            }
+            if (entry.restorecon) {
+                auto* cursor = marker.get();
+                if (sqlite3_reset(cursor) != SQLITE_OK || !text(cursor, 1, path) ||
+                    sqlite3_bind_int(cursor, 2, *entry.restorecon) != SQLITE_OK || sqlite3_step(cursor) != SQLITE_DONE)
+                    return false;
+            }
+            auto* cursor = entry.kind == 0 ? directoryAttributes.get() : fileAttributes.get();
+            for (const auto& [name, value] : entry.attributes)
+                if (sqlite3_reset(cursor) != SQLITE_OK || !text(cursor, 1, path) || !text(cursor, 2, name) ||
+                    !blob(cursor, 3, value) || sqlite3_step(cursor) != SQLITE_DONE)
+                    return false;
         }
-        for (const auto& [path, link] : links) {
-            if (dataPath(path) && !row(path, 2, 0, 0, 0, 0,
-                                     {reinterpret_cast<const uint8_t*>(link.target.data()), link.target.size()},
-                                     {reinterpret_cast<const uint8_t*>(link.securityContext.data()),
-                                      link.securityContext.size()})) return false;
-        }
-        const auto t2 = std::chrono::steady_clock::now();
-        const bool ok = execute(database, "DELETE FROM entries WHERE path NOT IN (SELECT path FROM live_entries);"
+        return execute(database, "DELETE FROM entries WHERE path NOT IN (SELECT path FROM live_entries);"
                                  "UPDATE state SET generation=generation+1 WHERE singleton=1");
-        const auto t3 = std::chrono::steady_clock::now();
-        const auto ms = [](auto d) { return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(d).count()); };
-        if (androidLogObserver && std::getenv("NESTVANE_SYNC_REPORT"))
-            androidLogObserver("Nestvane: data commit: " + std::to_string(nDirs) + " directories " + ms(t1 - t0) + " ms, " +
-                               std::to_string(nFiles) + " files with " + std::to_string(nBytes) + " bytes and links " + ms(t2 - t1) +
-                               " ms, removing " + ms(t3 - t2) + " ms");
-        return ok;
     };
-    const auto beforeWrite = std::chrono::steady_clock::now();
-    const bool wrote = write();
-    const auto beforeCommit = std::chrono::steady_clock::now();
-    if (!wrote || !execute(database, "COMMIT")) {
+    if (!write() || !execute(database, "COMMIT")) {
         execute(database, "ROLLBACK");
         return false;
     }
-    savedRows = std::move(rowsNow);
-    // A file that is mapped may be written through the mapping at any time: it stays changed.
-    for (const auto& file : written) file->storage->changed = file->storage.use_count() > 1;
-    if (androidLogObserver && std::getenv("NESTVANE_SYNC_REPORT"))
-        androidLogObserver("Nestvane: data commit: written in " +
-                           std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(beforeCommit - beforeWrite).count()) +
-                           " ms, COMMIT " + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
-                               std::chrono::steady_clock::now() - beforeCommit).count()) + " ms");
-    ++dataGeneration;
-    // The files of large files that are gone: no record names them any more.
-    if (!dataFilesDirectory.empty())
-        for (const auto& path : SharedBuffer::takeRetired(dataFilesDirectory + "/"))
-            if (!externalFiles.contains(path)) unlink(path.c_str());
-    if (std::exchange(compactData, false)) execute(database, "VACUUM");
+    if (snapshot.compact) execute(database, "VACUUM");
+    snapshot.writing = std::chrono::steady_clock::now() - began;
     return true;
+}
+
+// The main loop's part after the store was written, or was not.
+bool ProbeLinux::finishDataWrite(DataSnapshot& snapshot, bool written) {
+    using namespace std::chrono;
+    // The files are let go of here, on the main loop: the writing thread may be the last to hold the snapshot.
+    const auto files = std::move(snapshot.written);
+    if (!written) {
+        // The store is as it was: what this commit would have written is written by the next.
+        for (const auto& file : files) file->storage->changed = true;
+        if (snapshot.compact) compactData = true;
+        dataUnsaved = true;
+        return false;
+    }
+    ++dataGeneration;
+    savedRows = std::move(snapshot.rows);
+    for (const auto& path : snapshot.retired)
+        if (!snapshot.external.contains(path)) unlink(path.c_str());
+    if (static const bool reported = std::getenv("NESTVANE_SYNC_REPORT"); reported && androidLogObserver)
+        androidLogObserver("Nestvane: data commit: " + std::to_string(snapshot.directories) + " directories, " +
+                           std::to_string(snapshot.files) + " files of which " + std::to_string(files.size()) + " with " +
+                           std::to_string(snapshot.bytes) + " bytes written; taken in " +
+                           std::to_string(duration_cast<milliseconds>(snapshot.taking).count()) + " ms, stored in " +
+                           std::to_string(duration_cast<milliseconds>(snapshot.writing).count()) + " ms");
+    return true;
+}
+
+// The commit that is being written beside the main loop, if there is one: true once there is none.
+bool ProbeLinux::settleDataWrite(bool wait) {
+    if (!dataWriting) return true;
+    if (!wait && dataWritten.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+    const bool written = dataWritten.get();
+    const auto snapshot = std::move(dataWriting);
+    dataWriting.reset();
+    finishDataWrite(*snapshot, written);
+    return true;
+}
+
+bool ProbeLinux::syncData() {
+    if (!dataDatabase) return true;
+    settleDataWrite(true);
+    const auto snapshot = takeDataSnapshot();
+    return finishDataWrite(*snapshot, writeDataSnapshot(dataDatabase, *snapshot));
+}
+
+// The same, with the store written on a thread of its own while the guest goes on: the main loop
+// only takes the snapshot. What the guest hears is that the commit began.
+void ProbeLinux::syncDataBeside() {
+    if (!dataDatabase) return;
+    dataWriting = takeDataSnapshot();
+    dataWritten = std::async(std::launch::async, [database = dataDatabase, snapshot = dataWriting] {
+        return writeDataSnapshot(database, *snapshot);
+    });
 }
 
 void ProbeLinux::sharedFileOpened(const std::string& backing, WritableFile& file) {
