@@ -481,6 +481,7 @@ uint64_t ProbeLinux::binderCommand(Machine& machine, const Descriptor& fd, uint3
     std::vector<BinderFileTransfer> files;
     std::vector<uint8_t> extra(extraSize);
     std::map<uint64_t, std::shared_ptr<BinderNode>> newNodes;
+    std::vector<std::shared_ptr<BinderNode>> knownNodes;
     std::map<const BinderNode*, uint32_t> knownHandles;
     std::map<uint32_t, BinderReference> newHandles;
     if (transaction.offsetsSize) {
@@ -560,8 +561,10 @@ uint64_t ProbeLinux::binderCommand(Machine& machine, const Descriptor& fd, uint3
         if (object.type == binderObject && object.value == 0 && object.cookie == 0) continue;
         std::shared_ptr<BinderNode> node;
         if (object.type == binderObject && object.value) {
-            if (const auto found = connection.localNodes.find(object.value); found != connection.localNodes.end())
+            if (const auto found = connection.localNodes.find(object.value); found != connection.localNodes.end()) {
                 node = found->second;
+                knownNodes.push_back(node);
+            }
             else if (const auto pending = newNodes.find(object.value); pending != newNodes.end())
                 node = pending->second;
             else {
@@ -592,7 +595,7 @@ uint64_t ProbeLinux::binderCommand(Machine& machine, const Descriptor& fd, uint3
         const auto handle = knownHandles.at(node.get());
         translations.push_back({size_t(offset), {binderHandle, object.flags, handle, 0}, handle});
     }
-    if (notices.size() + 2 * newNodes.size() + 1 > directedLimit) return fail(brFailedReply);
+    if (notices.size() + 2 * (newNodes.size() + knownNodes.size()) + 1 > directedLimit) return fail(brFailedReply);
     const auto address = storeBinderBuffer(*target, {bytes, size_t(transaction.dataSize)},
                                           {offsets, size_t(transaction.offsetsSize)}, extra, label,
                                           asynchronous);
@@ -667,6 +670,27 @@ uint64_t ProbeLinux::binderCommand(Machine& machine, const Descriptor& fd, uint3
         notices.push_back(strong);
         noteBinderReference(androidLogObserver, current->process->context, "new", processId(), currentTid, brAcquire, pointer,
                             int64_t(node->strong), int64_t(node->weak));
+    }
+    // An object this process sent before and that nobody holds any more is taken again the same way: the
+    // sending thread is told before it is told that its call went out, as Linux does. Told through the
+    // process's queue instead, another thread could get to it after the sender had its reply and dropped
+    // its own reference, and take a reference on an object that was already freed (system_suspend ended
+    // with "invalid chunk state when deallocating").
+    for (const auto& node : knownNodes) {
+        if (target == fd.binder || !node->strong) continue;
+        BinderPacket packet{brIncrefs};
+        packet.reference = {node->object.value, node->object.cookie};
+        if (!node->ownerWeak) {
+            node->ownerWeak = node->pendingWeak = true;
+            notices.push_back(packet);
+        }
+        if (!node->ownerStrong) {
+            packet.command = brAcquire;
+            node->ownerStrong = node->pendingStrong = true;
+            notices.push_back(packet);
+            noteBinderReference(androidLogObserver, current->process->context, "again", processId(), currentTid, brAcquire,
+                                node->object.value, int64_t(node->strong), int64_t(node->weak));
+        }
     }
     connection.localNodes.merge(newNodes);
     transaction.target = targetPointer;

@@ -7380,6 +7380,25 @@ int main() {
             assert(bindRequest(registeringBinder, 0, 0, "", true) == 0);
             assert(uint32_t(load(base + 0x720)) == 0x80107209); // BR_RELEASE
             assert(load(base + 0x724) == pointer && load(base + 0x72c) == cookie);
+            // Sent again while only a weak reference is left, the object is taken again, and the sending
+            // thread hears of that before it hears that its call went out.
+            assert(bindRequest(registeringBinder, 0x40406300, registerOneWay, bytes, true, objectOffset) == 0);
+            assert(uint32_t(load(base + 0x720)) == 0x80107208); // BR_ACQUIRE
+            assert(load(base + 0x724) == pointer && load(base + 0x72c) == cookie);
+            assert(bindRequest(registeringBinder, 0x40106309, 0, "", false, {}, pointer, 0, cookie) == 0);
+            assert(bindRequest(registeringBinder, 0, 0, "", true) == 0);
+            assert(uint32_t(load(base + 0x720)) == 0x7206); // BR_TRANSACTION_COMPLETE
+            machine.cpu.retired += 4096;
+            assert(linux.schedule(machine) && linux.processId() == 1);
+            assert(bindRequest(manager, 0, 0, "", true) == 0);
+            assert(uint32_t(load(base + 0x720)) == 0x80407202);
+            const auto againBuffer = load(base + 0x724 + 6 * 8);
+            assert(load(againBuffer + 8) == weakHandle);
+            assert(bindRequest(manager, 0x40086303, 0, "", false, {}, againBuffer) == 0);
+            machine.cpu.retired += 4096;
+            assert(linux.schedule(machine) && linux.processId() == registeringPeer);
+            assert(bindRequest(registeringBinder, 0, 0, "", true) == 0);
+            assert(uint32_t(load(base + 0x720)) == 0x80107209); // BR_RELEASE
             machine.cpu.retired += 4096;
             assert(linux.schedule(machine) && linux.processId() == 1);
             assert(bindRequest(manager, 0x40046307, 0, "", false, {}, weakHandle) == 0);
