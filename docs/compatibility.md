@@ -93,28 +93,28 @@ was saved, and they were uninstalled again, six or four at a time in one start o
 | WeChat (微信) | weixin.qq.com | Opens to its sign-in screen since 1.31 (8.0.80, ten times in a row on the iPhone 14 and on the iPad Air, 2 December 2026). Before, its own libraries (47–61 MiB each) found no room among the addresses for code without a translation, and the whole app was interpreted: about 90 seconds to its splash screen |
 | QQ | im.qq.com | Opens to its splash screen |
 | Alipay (支付宝) | alipay.com | Opens to its sign-in screen |
-| Bilibili (哔哩哔哩) | app.bilibili.com | Installs (before 1.13 it was refused: see below); no screen within 90 seconds |
-| Zhihu (知乎) | zhihu.com | Installs (refused before 1.13); stops as it starts, in its own native code |
+| Bilibili (哔哩哔哩) | app.bilibili.com | Opens to its welcome screen in the 2.2 development build (2026-12-03, iPad Air, not released) (9.22.0, 6.5 s). Before, Android was told of one processor, and it sizes a thread pool as processors − 1; before 1.13 its installation was refused |
+| Zhihu (知乎) | zhihu.com | Installs (refused before 1.13); stops about 15 s after its start, in its own native code (its `ZH_RxComputation` thread reads a null pointer, after its security library `libmsaoaidsec.so` is loaded; the same in the 2.2 development build (2026-12-03, iPad Air, not released)) |
 | NetEase Cloud Music (网易云音乐) | music.163.com | Stops as it starts: its security library runs code from memory it has not made executable |
 | Kugou Music (酷狗音乐) | kugou.com | Opens to its privacy notice |
 | Baidu Maps (百度地图) | map.baidu.com | Opens to its terms |
 | Baidu Netdisk (百度网盘) | pan.baidu.com | Not supported: the package offered is 32-bit only, and the iPhone's processor runs no 32-bit code |
-| Quark (夸克) | quark.cn | No screen within 60 seconds |
-| UC Browser | ucweb.com | No screen within 60 seconds |
+| Quark (夸克) | quark.cn | Opens to its privacy notice in the 2.2 development build (2026-12-03, iPad Air, not released). Before, its own browser core (built for 4 KiB pages) called `mprotect` with an address that is not a whole page, got `EINVAL` and stopped itself; `times` was missing too |
+| UC Browser | ucweb.com | Opens to its privacy notice in the 2.2 development build (2026-12-03, iPad Air, not released); the same causes as Quark |
 | DingTalk (钉钉) | dingtalk.com | Opens to its privacy policy |
 | Feishu (飞书) | feishu.cn | Opens to its sign-in, after 18 seconds |
 | Tencent Meeting (腾讯会议) | meeting.tencent.com | Opens |
-| WPS Office | wps.com | Stops as it starts |
+| WPS Office | wps.com | Opens to its licence agreement in the 2.2 development build (2026-12-03, iPad Air, not released); the same cause as Bilibili (`maximumPoolSize must be positive`) |
 | Tencent Video (腾讯视频) | v.qq.com | Opens to its splash screen (1.13: see below) |
-| iQIYI (爱奇艺) | iqiyi.com | No screen within 60 seconds: a library it loads makes the whole app interpreted |
+| iQIYI (爱奇艺) | iqiyi.com | Tried again with the 2.2 development build (2026-12-03, iPad Air, not released): opens to its privacy notice after 34 s (nothing was changed for it; slow because the whole app is interpreted) |
 | Youku (优酷) | youku.com | Opens to its welcome screen |
 | 12306 (铁路12306) | 12306.cn | Stops as it starts: it is wrapped by an app protector (SecNeo) that does not start here |
 | WhatsApp | whatsapp.com | Opens to its terms |
-| Zoom | zoom.us | Its window stays blank for two minutes. Before 1.13 it waited for ever on network interface requests |
+| Zoom | zoom.us | Tried again with the 2.2 development build (2026-12-03, iPad Air, not released): opens to its welcome screen after 14 s (7.2.5, nothing was changed for it). Before, its window stayed blank for two minutes; before 1.13 it waited for ever on network interface requests |
 | Firefox | Mozilla | Opens (1.13: see below); its helper processes stop, the browser itself goes on |
 | Firefox Focus | Mozilla | Opens (1.13) |
 | Brave | GitHub | Opens to its welcome screen (a nightly build) |
-| Opera | opera.com | Stays on its start screen for 100 seconds (1.25; no screen at all before): interpreted |
+| Opera | opera.com | Opens to its terms of service in the 2.2 development build (2026-12-03, iPad Air, not released). Before, it stayed on its start screen: `epoll_ctl` did not take the event flags it asks for, and the process was suspended |
 | Tor Browser | torproject.org | Opens |
 | Bitwarden | GitHub | Opens (1.13) |
 | Proton VPN | GitHub | Opens to its sign-in (1.13) |
@@ -141,7 +141,7 @@ was saved, and they were uninstalled again, six or four at a time in one start o
 | LocalSend | GitHub | No screen within 60 seconds: its Flutter engine is interpreted |
 | AppFlowy | GitHub | Opens, after 46 seconds (Flutter) |
 
-Thirty-seven of the fifty open (Mihon since 1.25), and one more (Baidu Netdisk) cannot run on an iPhone at all; of all one hundred and four apps tried, eighty-eight open.
+Thirty-seven of the fifty open (Mihon since 1.25), and one more (Baidu Netdisk) cannot run on an iPhone at all; of all one hundred and four apps tried, eighty-eight open. Seven more open in the 2.2 development build (Bilibili, Quark, UC, WPS, iQIYI, Zoom, Opera: forty-four of the fifty, ninety-five of the hundred and four); they reach a release with 2.2.
 
 ## Two more, tried after 1.30
 
@@ -154,7 +154,7 @@ activity through the app's test channel.
 | WeChat Read (微信读书) 10.2.2 | 应用宝 | Opens but is not usable: 8.1 s on the iPhone 14 to its user agreement, 5.3 s on the iPad Air to its bookshelf, which stays loading, and taps do nothing (seen by the user on the iPad Air). Much of its interface is React Native, run by its own Hermes engine; like all of an app's own native code (95 libraries, 56 MB here) that is interpreted, and the app had used 79 s of CPU. Not confirmed thread by thread |
 | Alook Browser 11.8 | 应用宝 | Opens (6.8 s on the iPhone 14, 3.3 s on the iPad Air) and draws its home page, then stops when it loads a page: it brings its own Chromium, whose V8 could not reserve its code range (`Failed to reserve virtual memory for CodeRange`, iPhone 14); on the iPad Air it stopped the same way, the message itself not kept |
 
-Of all one hundred and six apps tried, ninety open (Alook only until it loads a page; WeChat Read draws its screens but does not respond).
+Of all one hundred and six apps tried, ninety open (Alook only until it loads a page; WeChat Read draws its screens but does not respond); ninety-seven with the seven that newly open in the 2.2 development build.
 
 ## What changed in 1.13
 
