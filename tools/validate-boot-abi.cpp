@@ -3564,13 +3564,14 @@ int main() {
             assert(perCpu < 256 && machine.store64(key, 1));
             assert(invoke(2, perCpu, key, data) == 0);
             assert(machine.store64(output + 8, 0xfeed));
-            assert(invoke(1, perCpu, key, output) == 0 && load(output) == expected && load(output + 8) == 0xfeed);
+            assert(machine.store64(output + 16, 0xfeed));
+            assert(invoke(1, perCpu, key, output) == 0 && load(output) == expected && load(output + 8) == 0 && load(output + 16) == 0xfeed);
             assert(call(57, {perCpu}) == 0);
         }
         put(base, "/sys/devices/system/cpu/possible");
         const auto possible = call(56, {uint32_t(-100), base, 0});
-        assert(possible < 256 && call(63, {possible, output, 8}) == 2);
-        assert((load(output) & 0xffff) == 0x0a30);
+        assert(possible < 256 && call(63, {possible, output, 8}) == 4);  // two processors: "0-1"
+        assert((load(output) & 0xffffffff) == 0x0a312d30);
         assert(call(57, {possible}) == 0);
     }
     {

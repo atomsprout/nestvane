@@ -36,6 +36,18 @@
 
 namespace nestvane {
 
+// How many processors the guest is told it has: /sys/devices/system/cpu and sched_getaffinity. Two,
+// unless NESTVANE_GUEST_CPUS says 1 to 8. With one, an app that sizes a thread pool as
+// "processors - 1" fails to start (WPS Office: "maximumPoolSize must be positive").
+unsigned guestProcessors() {
+    static const unsigned count = [] {
+        const char* const asked = std::getenv("NESTVANE_GUEST_CPUS");
+        const int value = asked ? std::atoi(asked) : 2;
+        return unsigned(value < 1 ? 1 : value > 8 ? 8 : value);
+    }();
+    return count;
+}
+
 namespace {
 
 // The largest single mapping. In a WebView renderer Chromium's allocator reserves 16 GiB aligned to 16 GiB
@@ -179,6 +191,13 @@ void captureLog(std::string& initial, std::string& recent, size_t initialLimit, 
     recent.append(message);
 }
 
+
+// A per-CPU BPF map's value for the processors after the first, in a lookup: zero for each.
+bool otherProcessorsZero(Machine& machine, uint64_t value, uint64_t stride) {
+    if (guestProcessors() == 1 || !stride) return true;
+    const std::vector<uint8_t> zeros((guestProcessors() - 1) * stride);
+    return machine.write(value + stride, zeros);
+}
 
 unsigned guestFlags(uint64_t prot) {
     // AArch64 page permissions allow reads on writable mappings.
@@ -341,6 +360,32 @@ bool allowsBacking(const Machine& machine, uint64_t start, uint64_t end, uint64_
 
 uint64_t protect(Machine& machine, uint64_t start, uint64_t count, uint64_t prot,
                  uint64_t memoryLimit, bool refuseExecGain, const std::shared_ptr<AnonymousBudget>& anonymousBudget) {
+    // A program built for 4 KiB pages and not loaded by the linker asks with addresses that are whole
+    // 4 KiB pages and not whole pages here: the browser core of UC and Quark commits its JavaScript
+    // heap that way, got EINVAL and stopped itself at once (a breakpoint instruction, 2 s after its
+    // start). Linux with 16 KiB pages refuses that too; here the call is taken as it was meant. Access
+    // that is given reaches the whole page at either end, which keeps what it already allowed; access
+    // that is taken away stops at whole pages, so what shares a page with the range stays usable.
+    if (pageSize > 4096 && start % pageSize && start % 4096 == 0 && count <= maxReservation && prot <= 7 &&
+        start <= UINT64_MAX - maxReservation - pageSize) {
+        const uint64_t end = start + ((count + 4095) & ~uint64_t{4095});
+        const uint64_t innerStart = (start + pageSize - 1) & ~(pageSize - 1), innerEnd = end & ~(pageSize - 1);
+        const uint64_t inner = innerEnd > innerStart ? innerEnd - innerStart : 0;
+        if (!prot) return inner ? protect(machine, innerStart, inner, 0, memoryLimit, refuseExecGain, anonymousBudget) : 0;
+        const auto edge = [&](uint64_t page) -> uint64_t {
+            unsigned before = 0;
+            for (const auto& segment : machine.segments)
+                if (segment.address <= page && page < segment.address + segment.mappedSize()) before = segment.flags & 7;
+            const uint64_t result = protect(machine, page, pageSize, prot, memoryLimit, refuseExecGain, anonymousBudget);
+            if (!result && (before & ~guestFlags(prot))) changeRange(machine, page, page + pageSize, guestFlags(prot) | before, {}, {});
+            return result;
+        };
+        const uint64_t head = start & ~(pageSize - 1);
+        if (const uint64_t result = edge(head)) return result;
+        if (innerEnd < end && innerEnd != head)
+            if (const uint64_t result = edge(innerEnd)) return result;
+        return inner ? protect(machine, innerStart, inner, prot, memoryLimit, refuseExecGain, anonymousBudget) : 0;
+    }
     if (start % pageSize || count > maxReservation || prot > 7) return invalid;
     if ((prot & 6) == 6) return refuseExecGain ? uint64_t(-13) : invalid;
     const auto length = pageAlignedLength(count);
@@ -521,7 +566,8 @@ ProbeLinux::ProbeLinux(uint64_t pid, uint64_t uid, uint64_t memoryLimit)
     addDirectory("/sys/devices", 0555);
     addDirectory("/sys/devices/system/cpu", 0555);
     for (const auto name : {"possible", "present", "online"})
-        kernelFiles.emplace(std::string("/sys/devices/system/cpu/") + name, "0\n");
+        kernelFiles.emplace(std::string("/sys/devices/system/cpu/") + name,
+                            guestProcessors() == 1 ? "0\n" : "0-" + std::to_string(guestProcessors() - 1) + "\n");
     addDirectory("/sys/fs/bpf", 0755);
     addDirectory("/sys/class", 0555);
     addDirectory("/sys/class/net/lo", 0555);
@@ -12559,7 +12605,9 @@ uint64_t ProbeLinux::bpfMapCall(Machine& machine) {
         if (prefix && types && !types->isStruct(keyType)) return invalid;
         if (socket && valueSize > 65535 - 128) return tooBig;
         // The mmap array ABI aligns array elements to eight bytes. Per-CPU syscalls copy
-        // one aligned value for each possible guest CPU, of which this guest has one.
+        // one aligned value for each possible guest CPU. All of the guest's code that counts runs as
+        // the first: a lookup gives its value and zero for the others (otherProcessorsZero), and an
+        // update takes the first value.
         const uint64_t valueStride = array || perCpu ? (uint64_t(valueSize) + 7) & ~uint64_t{7} : valueSize;
         const uint64_t entryBytes = valueStride + (array ? 0 : uint64_t(keySize) + 128);
         if (entries && !ring && entryBytes > bpfMapBudget / entries) return noMemory;
@@ -12666,7 +12714,10 @@ uint64_t ProbeLinux::bpfMapCall(Machine& machine) {
             }
             if (command == lookup || command == erase) {
                 if (entry == map.hash.end()) return uint64_t(-2);
-                if (command == lookup) return machine.write(value, entry->second.bytes) ? 0 : fault;
+                if (command == lookup) {
+                    if (!machine.write(value, entry->second.bytes)) return fault;
+                    return map.type != perCpuHash || otherProcessorsZero(machine, value, map.valueStride) ? 0 : fault;
+                }
                 map.hash.erase(entry);
                 return 0;
             }
@@ -12708,7 +12759,10 @@ uint64_t ProbeLinux::bpfMapCall(Machine& machine) {
     if (index >= map.entryCount) return command == update ? tooBig : uint64_t(-2);
     auto bytes = map.arrayElement(index);
     if (map.type != perCpuArray) bytes = bytes.first(map.valueSize);
-    if (command == lookup) return machine.write(value, bytes) ? 0 : fault;
+    if (command == lookup) {
+        if (!machine.write(value, bytes)) return fault;
+        return map.type != perCpuArray || otherProcessorsZero(machine, value, map.valueStride) ? 0 : fault;
+    }
     if (flags == 1) return uint64_t(-17); // BPF_NOEXIST on a preallocated slot.
     // Read into a temporary buffer so a fault on a later guest page leaves the map unchanged.
     try {
@@ -13891,7 +13945,9 @@ bool ProbeLinux::syscall(Machine& machine) {
         case 97: { // unshare(CLONE_NEWNS) implicitly unshares pathname state.
             if (x[0] != 0x20000) return false;
             if (userId() != 0) { x[0] = uint64_t(-1); break; }
-            if (nextNamespace > 64) { x[0] = uint64_t(-28); break; }
+            // No limit on how many were ever made: zygote makes one for every app process it starts, and
+            // the 63rd start after boot used to fail here (ENOSPC, "Failed to unshare()"); they are freed
+            // with their last process.
             auto next = std::make_shared<MountNamespace>(*current->mountNamespace);
             next->id = nextNamespace++;
             current->mountNamespace = std::move(next);
@@ -14051,6 +14107,16 @@ bool ProbeLinux::syscall(Machine& machine) {
             x[0] = writeGuest(machine, x[1], time) ? 0 : uint64_t(-14);
             break;
         }
+        case 153: { // times: the process's and its reaped children's CPU time, and the time since boot, in
+            // hundredths of a second. The browser core of UC and Quark asks (with no buffer) as it starts.
+            accountGuestCpu();
+            const auto ticks = [](std::chrono::nanoseconds time) { return int64_t(time.count() / 10'000'000); };
+            const auto& process = *current->process;
+            const std::array<int64_t, 4> spent{ticks(process.cpuTime), 0, ticks(process.reapedCpuTime), 0};
+            if (x[0] && !writeGuest(machine, x[0], spent)) { x[0] = uint64_t(-14); break; }
+            x[0] = uint64_t(ticks(std::chrono::steady_clock::now().time_since_epoch()));
+            break;
+        }
         case 165: { // getrusage
             const auto who = int32_t(x[0]);
             if (who != -1 && who != 0 && who != 1) { x[0] = invalid; break; }
@@ -14135,9 +14201,9 @@ bool ProbeLinux::syscall(Machine& machine) {
             x[0] = writeGuest(machine, x[0], info) ? 0 : uint64_t(-14);
             break;
         }
-        case 123: { // sched_getaffinity, one virtual CPU.
+        case 123: { // sched_getaffinity: the processors the guest is told of (guestProcessors).
             if (x[0] && x[0] != processId()) { x[0] = uint64_t(-3); break; }
-            const uint64_t mask = 1;
+            const uint64_t mask = (uint64_t{1} << guestProcessors()) - 1;
             if (x[1] < sizeof(mask) || x[1] % sizeof(mask)) { x[0] = invalid; break; }
             x[0] = writeGuest(machine, x[2], mask) ? sizeof(mask) : uint64_t(-14);
             break;
