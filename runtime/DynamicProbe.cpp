@@ -471,7 +471,11 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
                 uint32_t faultWord = 0;
                 if (code) std::memcpy(&faultWord, code, sizeof(faultWord));
                 if (!linux.deliverMemoryFault(machine)) break;
-                if (deliveredFaults++ < 32) {
+                // NESTVANE_TRACE_FAULTS=<part of an SELinux domain> logs every fault delivered in processes of
+                // that domain, not only the first 32 of the boot: where an app's own code went wrong.
+                static const char* const faultDomain = std::getenv("NESTVANE_TRACE_FAULTS");
+                const bool traced = faultDomain && linux.currentContext().find(faultDomain) != std::string::npos;
+                if (deliveredFaults++ < 32 || traced) {
                     std::ostringstream fault;
                     fault << "guest SIGSEGV delivered to PID=" << linux.processId() << " TID=" << linux.threadId()
                           << std::hex << " PC=0x" << pc << " address=0x" << address << " word=0x" << faultWord
