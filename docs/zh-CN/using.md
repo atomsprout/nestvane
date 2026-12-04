@@ -58,6 +58,29 @@ Android 自己的设置里 Wi-Fi 和蓝牙显示为关着，蓝牙打不开：Ne
 
 如果某个应用只在打开 JIT 时出问题，关掉它，并告诉我们是哪个应用。
 
+## 在 Mac 上翻译应用的库（实验）
+
+让应用自带的原生代码变快，JIT 是一条路。另一条是事先在 Mac 上把它翻译好（Android 自己的代码就是这么做的），再拷进 Nestvane。之后不需要调试器，iPhone 14 上也能用。
+
+**这条路只适合自己给 Nestvane 签名的人，目前所有用户都是这样装的。** iOS 只加载和应用同一个开发团队签名的代码，所以翻译结果必须用**你自己**签 Nestvane 的那张证书来签。这一步别人代替不了，我们也不能分发别人应用的翻译，在设备上也做不了。如果以后 Nestvane 通过 TestFlight 或 App Store 分发，那一份就用不了这条路。
+
+需要：装有 Xcode 的 Mac、本仓库的一份克隆、应用的 APK，以及在这台 Mac 钥匙串里的签名证书（`security find-identity -v -p codesigning` 能列出来）。如果 Nestvane 是签名服务替你签的，证书在对方手里，这条路用不了。
+
+```sh
+unzip -j app.apk 'lib/arm64-v8a/*.so' -d libs
+tools/translate-extra.py out myapp libs/*.so --identity "Apple Development: ..." --device <设备 UDID>
+```
+
+第二条命令改写这些库，链接成 `out/myapp.dylib`，签名，并拷进设备上 Nestvane 的 `Library/Translations`。Nestvane 下次启动时开始用它。
+
+- 在 iPad Air 上用微信读书试过：95 个库（57 MiB）48 秒翻译完，得到 149 MiB 的文件。
+- 翻译是按库的内容找的。应用更新后库变了，旧翻译就不再被用上：用同一个名字再跑一遍命令。
+- 只试过安装时由 Android 解压出来的库，没试过应用直接从 APK 里加载的库。应用的 Java 代码不在其内。
+- 所有翻译加起来约有 255 MB 地址可用。第二个应用要用 `--first-base` 指定一个高于第一次运行所打印地址的起点。
+- 改写器翻译不了的库照旧由解释器执行。
+
+现在还没有把这些合成一条命令，也不会检查翻译是否过期；两样都在计划里。
+
 ## root
 
 root 默认关。

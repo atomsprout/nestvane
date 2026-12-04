@@ -67,6 +67,29 @@ Apps' own native code (games, Flutter and React Native apps, browsers' engines) 
 
 If an app misbehaves only with the JIT on, turn it off and tell us which app.
 
+## Translating an app's libraries on a Mac (experimental)
+
+The JIT is one way to make an app's own native code fast. The other is to translate it on a Mac beforehand, as Android's own code is, and copy the result into Nestvane. No debugger is needed afterwards, and it works on an iPhone 14 too.
+
+**This is for people who sign Nestvane themselves, which today is everyone who runs it.** iOS loads code into an app only when the same developer team signed both, so the translation has to be signed with the certificate *you* signed Nestvane with. Nobody else can do that step for you, we cannot ship translations of other people's apps, and it cannot be done on the device. If Nestvane ever comes from TestFlight or the App Store, this way will not work with that copy.
+
+You need a Mac with Xcode, a clone of the repository, the app's APK, and your signing certificate in the Mac's keychain (`security find-identity -v -p codesigning` lists it). If a signing service signed Nestvane for you, the certificate is theirs and you cannot use this.
+
+```sh
+unzip -j app.apk 'lib/arm64-v8a/*.so' -d libs
+tools/translate-extra.py out myapp libs/*.so --identity "Apple Development: ..." --device <device UDID>
+```
+
+The second command rewrites the libraries, links them into `out/myapp.dylib`, signs it and copies it into Nestvane's `Library/Translations` on the device. Nestvane uses it from its next start.
+
+- Tried with WeChat Read on an iPad Air: 95 libraries (57 MiB) translated in 48 seconds into a 149 MiB file.
+- A translation is found by the content of the library. When the app is updated its libraries change and the translation is no longer used: run the command again with the same name.
+- Only libraries that Android unpacks when it installs the app were tried, not ones an app loads straight from its APK. The app's Java code is not covered.
+- All translations together have about 255 MB of addresses. A second app needs `--first-base` set above the addresses the first run printed.
+- A library the rewriter cannot translate is left to the interpreter, as before.
+
+There is no single command for all of this yet and no check for stale translations; both are planned.
+
 ## Root
 
 Root is off until you turn it on.
