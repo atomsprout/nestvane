@@ -10,6 +10,8 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <vector>
 
 namespace nestvane {
@@ -88,6 +90,87 @@ int hevcReorder(std::span<const uint8_t> sps) {
     return bits.ended() || reorder > 16 ? -1 : int(reorder);
 }
 
+// What a VP9 key frame says of its stream, for the decoder's description of it (the vpcC box).
+struct VP9Stream {
+    uint8_t profile = 0, depth = 8, subsampling = 1, primaries = 2, transfer = 2, matrix = 2;
+    bool fullRange = false;
+    uint32_t width = 0, height = 0;
+};
+
+// The uncompressed header of a frame. Nothing unless it is a key frame that is read to its size.
+std::optional<VP9Stream> vp9KeyFrame(std::span<const uint8_t> frame) {
+    size_t position = 0;
+    const auto take = [&](unsigned count) {
+        uint32_t value = 0;
+        for (; count; --count, ++position)
+            value = value << 1 | (position / 8 < frame.size() ? (frame[position / 8] >> (7 - position % 8)) & 1 : 0);
+        return value;
+    };
+    if (take(2) != 2) return std::nullopt;
+    VP9Stream stream;
+    const unsigned low = take(1), high = take(1);
+    stream.profile = uint8_t(high << 1 | low);
+    if (stream.profile == 3) take(1);
+    if (take(1)) return std::nullopt; // an earlier picture shown again
+    if (take(1)) return std::nullopt; // not a key frame
+    take(2);                          // shown, error resilient
+    if (take(24) != 0x498342) return std::nullopt;
+    if (stream.profile >= 2) stream.depth = take(1) ? 12 : 10;
+    const unsigned space = take(3);
+    // The colour spaces of VP9 as ISO/IEC 23001-8 code points: unknown, BT.601, BT.709, SMPTE 170,
+    // SMPTE 240, BT.2020, reserved, sRGB.
+    static constexpr uint8_t matrices[8] = {2, 6, 1, 6, 7, 9, 2, 0}, colours[8] = {2, 6, 1, 6, 7, 9, 2, 1};
+    stream.matrix = matrices[space];
+    stream.primaries = colours[space];
+    stream.transfer = space == 2 ? 1 : space == 7 ? 13 : space == 5 ? 14 : space == 0 || space == 6 ? 2 : 6;
+    if (space != 7) {
+        stream.fullRange = take(1);
+        if (stream.profile == 1 || stream.profile == 3) {
+            const unsigned x = take(1), y = take(1);
+            stream.subsampling = x && y ? 1 : x ? 2 : 3;
+            take(1);
+        }
+    } else {
+        stream.fullRange = true;
+        stream.subsampling = 3;
+        if (stream.profile == 1 || stream.profile == 3) take(1);
+    }
+    stream.width = take(16) + 1;
+    stream.height = take(16) + 1;
+    if (position > frame.size() * 8) return std::nullopt;
+    return stream;
+}
+
+// Whether the system decodes VP9 for this app. The decoder is one the app has to ask for, and can
+// only since iOS 26.2.
+bool vp9Available() {
+    static const bool available = [] {
+        if (@available(iOS 26.2, *)) {
+            VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9);
+            // Asked by making a decoder: one in software counts too, it is still the host's.
+            const uint8_t box[12] = {1, 0, 0, 0, 0, 0, 8 << 4 | 1 << 1, 2, 2, 2, 0, 0};
+            NSDictionary* extensions = @{
+                (id)kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: @{@"vpcC": [NSData dataWithBytes:box length:sizeof(box)]},
+            };
+            CMVideoFormatDescriptionRef format = nullptr;
+            if (CMVideoFormatDescriptionCreate(kCFAllocatorDefault, kCMVideoCodecType_VP9, 320, 240, (__bridge CFDictionaryRef)extensions, &format) != noErr)
+                return false;
+            VTDecompressionSessionRef session = nullptr;
+            const OSStatus status = VTDecompressionSessionCreate(kCFAllocatorDefault, format, nullptr, nullptr, nullptr, &session);
+            std::fprintf(stderr, "video decoder: VP9 %s (%d), hardware %d\n", status == noErr ? "available" : "not available", int(status),
+                         int(VTIsHardwareDecodeSupported(kCMVideoCodecType_VP9)));
+            if (session) {
+                VTDecompressionSessionInvalidate(session);
+                CFRelease(session);
+            }
+            CFRelease(format);
+            return status == noErr;
+        }
+        return false;
+    }();
+    return available;
+}
+
 class Decoder final : public GuestVideoDecoder {
 public:
     Decoder(Codec codec, uint32_t width, uint32_t height) : codec(codec), width(width), height(height) {}
@@ -102,6 +185,23 @@ public:
         Timed timed{decodeMicroseconds};
         draining = false;
         std::vector<uint8_t> sample;
+        if (codec == Codec::vp9) {
+            // A frame as it is. The time given with it is a word of the guest's, in no order: the
+            // pictures are kept by their count instead, and the word goes back with its picture.
+            if (stream.empty()) return;
+            if (const auto key = vp9KeyFrame(stream)) {
+                if (!described || key->width != described->width || key->height != described->height ||
+                    key->profile != described->profile || key->depth != described->depth || key->subsampling != described->subsampling) {
+                    described = key;
+                    changed = true;
+                }
+            }
+            sample.assign(stream.begin(), stream.end());
+            std::lock_guard guard(lock);
+            words[++frames] = pts;
+            while (words.size() > 64) words.erase(words.begin());
+            pts = frames;
+        } else {
         // Annex B: each unit follows 00 00 01. The decoder takes them with their length in front instead.
         size_t position = 0, start = SIZE_MAX;
         const auto unit = [&](size_t first, size_t last) {
@@ -117,6 +217,7 @@ public:
             }
         }
         if (start != SIZE_MAX) unit(start, stream.size());
+        }
         if (sample.empty()) return;
         if (lost.exchange(false)) close();
         if (!prepare()) {
@@ -152,7 +253,7 @@ public:
                     size_t later = 0;
                     for (auto found = ready.upper_bound(at); found != ready.end(); ++found) ++later;
                     if (given && at < lastGiven) later += 1;
-                    reorder = std::min<size_t>(16, std::max(reorder, later));
+                    if (codec != Codec::vp9) reorder = std::min<size_t>(16, std::max(reorder, later));
                     ready.emplace(at, CVPixelBufferRetain(image));
                     while (ready.size() > 32) {
                         CVPixelBufferRelease(ready.begin()->second);
@@ -170,18 +271,29 @@ public:
     std::optional<Picture> picture(std::span<uint8_t> i420) override {
         Timed timed{pictureMicroseconds};
         CVPixelBufferRef image = nullptr;
-        Picture result{width, height};
         ++picturesAsked;
+        std::unique_lock guard(lock);
+        if (ready.empty() || (!draining && ready.size() <= reorder)) return std::nullopt;
+        if (codec == Codec::vp9) {
+            // The size is the stream's, and may change at a key frame.
+            width = uint32_t(CVPixelBufferGetWidth(ready.begin()->second)) & ~1u;
+            height = uint32_t(CVPixelBufferGetHeight(ready.begin()->second)) & ~1u;
+        }
+        Picture result{width, height};
         {
-            std::lock_guard guard(lock);
-            if (ready.empty() || (!draining && ready.size() <= reorder)) return std::nullopt;
-            if (i420.size() < size_t(width) * height * 3 / 2) return std::nullopt;
+            if (!width || !height || i420.size() < size_t(width) * height * 3 / 2) return std::nullopt;
             result.pts = ready.begin()->first;
             image = ready.begin()->second;
             ready.erase(ready.begin());
+            if (codec == Codec::vp9) {
+                const auto word = words.find(result.pts);
+                result.pts = word == words.end() ? 0 : word->second;
+                if (word != words.end()) words.erase(word);
+            }
             given = true;
             lastGiven = result.pts;
         }
+        guard.unlock();
         ++picturesTaken;
         // The decoder was asked for two planes: brightness, and the two colour differences interleaved.
         // The guest wants three, at the size it gave, with no padding.
@@ -248,6 +360,7 @@ private:
     // A session for the parameter sets seen so far. False until the stream has given them.
     bool prepare() {
         if (session && !changed) return true;
+        if (codec == Codec::vp9) return prepareVP9();
         if (sets[1].empty() || sets[2].empty() || (codec == Codec::hevc && sets[0].empty())) return false;
         CMVideoFormatDescriptionRef described = nullptr;
         if (codec == Codec::h264) {
@@ -288,6 +401,37 @@ private:
         return true;
     }
 
+    bool prepareVP9() {
+        if (!described) return false;
+        // The vpcC box: version 1, then profile, level (not known: 0), bit depth with the chroma
+        // subsampling and range, the colour description, and no initialisation data.
+        const uint8_t box[12] = {1, 0, 0, 0, described->profile, 0,
+                                 uint8_t(described->depth << 4 | described->subsampling << 1 | (described->fullRange ? 1 : 0)),
+                                 described->primaries, described->transfer, described->matrix, 0, 0};
+        NSDictionary* extensions = @{
+            (id)kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: @{@"vpcC": [NSData dataWithBytes:box length:sizeof(box)]},
+        };
+        CMVideoFormatDescriptionRef made = nullptr;
+        if (CMVideoFormatDescriptionCreate(kCFAllocatorDefault, kCMVideoCodecType_VP9, int32_t(described->width), int32_t(described->height),
+                                           (__bridge CFDictionaryRef)extensions, &made) != noErr)
+            return false;
+        close();
+        changed = false;
+        format = made;
+        NSDictionary* wanted = @{
+            (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+        };
+        ++sessionsMade;
+        if (VTDecompressionSessionCreate(kCFAllocatorDefault, format, nullptr, (__bridge CFDictionaryRef)wanted, nullptr, &session) != noErr) {
+            session = nullptr;
+            lastRefusal = -1;
+            return false;
+        }
+        std::lock_guard guard(lock);
+        reorder = 0;
+        return true;
+    }
+
     void close() {
         if (session) {
             VTDecompressionSessionWaitForAsynchronousFrames(session);
@@ -303,7 +447,10 @@ private:
     }
 
     const Codec codec;
-    const uint32_t width, height;
+    uint32_t width, height;
+    std::optional<VP9Stream> described;       // VP9: the stream as its last key frame told it
+    std::map<uint64_t, uint64_t> words;       // VP9: the guest's word for each frame, by the frame's count
+    uint64_t frames = 0;
     std::vector<uint8_t> sets[3]; // video, sequence and picture parameter sets
     bool changed = false;
     CMVideoFormatDescriptionRef format = nullptr;
@@ -332,6 +479,7 @@ std::string IOSVideoDecoderReport() {
 
 GuestVideoDecoder::Factory makeIOSVideoDecoders() {
     return [](GuestVideoDecoder::Codec codec, uint32_t width, uint32_t height) -> std::unique_ptr<GuestVideoDecoder> {
+        if (codec == GuestVideoDecoder::Codec::vp9 && !vp9Available()) return nullptr;
         return std::make_unique<Decoder>(codec, width, height);
     };
 }

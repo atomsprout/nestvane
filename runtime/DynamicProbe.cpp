@@ -1342,7 +1342,7 @@ DynamicReport probeInit(const std::string& directory, const std::string& databas
             // software decoders of the same types. Up to 3840x2160: before 1.18 such a stream ended the
             // whole app on an iPhone 14, because the host had no address space left for the renderer's
             // thread (ProbeLinux::relieveMemoryPressure now keeps some free).
-            static constexpr std::string_view mediaCodecs = R"xml(<?xml version="1.0" encoding="utf-8"?>
+            static constexpr std::string_view listed = R"xml(<?xml version="1.0" encoding="utf-8"?>
 <MediaCodecs>
     <Decoders>
         <MediaCodec name="c2.goldfish.h264.decoder" type="video/avc">
@@ -1365,9 +1365,21 @@ DynamicReport probeInit(const std::string& directory, const std::string& databas
             <Limit name="concurrent-instances" max="4" />
             <Feature name="adaptive-playback" />
         </MediaCodec>
-    </Decoders>
-</MediaCodecs>
 )xml";
+            // VP9 where the host has a decoder for it (iOS 26.2 and later). VP8 stays with software.
+            static constexpr std::string_view vp9 = R"xml(        <MediaCodec name="c2.goldfish.vp9.decoder" type="video/x-vnd.on2.vp9">
+            <Limit name="size" min="96x96" max="3840x2160" />
+            <Limit name="alignment" value="2x2" />
+            <Limit name="block-size" value="64x64" />
+            <Limit name="blocks-per-second" range="24-486000" />
+            <Limit name="bitrate" range="1-120000000" />
+            <Limit name="frame-rate" range="1-240" />
+            <Limit name="concurrent-instances" max="4" />
+            <Feature name="adaptive-playback" />
+        </MediaCodec>
+)xml";
+            static const std::string mediaCodecs = std::string(listed) + (ProbeLinux::hasVP9Decoder() ? std::string(vp9) : std::string()) +
+                                                   "    </Decoders>\n</MediaCodecs>\n";
             linux.mount("/vendor/etc/media_codecs.xml",
                         {reinterpret_cast<const uint8_t*>(mediaCodecs.data()), mediaCodecs.size()});
         }
@@ -1695,6 +1707,7 @@ service nestvane-trim /system/bin/sh /system/etc/nestvane/trim.sh
             if (ProbeLinux::hasVideoDecoders()) {
                 if (!configuration.empty() && configuration.back() != '\n') configuration += '\n';
                 configuration += "androidboot.qemu.hwcodec.avcdec = \"2\"\nandroidboot.qemu.hwcodec.hevcdec = \"2\"\n";
+                if (ProbeLinux::hasVP9Decoder()) configuration += "androidboot.qemu.hwcodec.vpxdec = \"2\"\n";
             }
             linux.mount("/proc/bootconfig", {reinterpret_cast<const uint8_t*>(configuration.data()), configuration.size()});
         }

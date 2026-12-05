@@ -624,6 +624,11 @@ void ProbeLinux::setVideoDecoders(GuestVideoDecoder::Factory factory) {
 
 bool ProbeLinux::hasVideoDecoders() { return bool(videoDecoderFactory()); }
 
+bool ProbeLinux::hasVP9Decoder() {
+    const auto factory = videoDecoderFactory();
+    return factory && factory(GuestVideoDecoder::Codec::vp9, 0, 0);
+}
+
 std::string ProbeLinux::hostMemoryState() {
     std::string state;
 #if TARGET_OS_IPHONE
@@ -3264,6 +3269,51 @@ void ProbeLinux::mediaPing(GraphicsAddressSpace& device, uint64_t command) {
         if (!factory || (type != 2 && type != 3) || !width || !height || width > 8192 || height > 8192) return {};
         return factory(type == 2 ? GuestVideoDecoder::Codec::h264 : GuestVideoDecoder::Codec::hevc, uint32_t(width), uint32_t(height));
     };
+    if (type < 2) {
+        // VP8 and VP9 (goldfish_vpx_impl.cpp). The service numbers its decoders itself, from 1, and
+        // every operation begins with that number. A frame comes with a word of the service's that goes
+        // back with its picture; the picture is asked for right after the frame, and is written as
+        // I420 at the size the stream has, which the result tells. Only VP9 has a decoder here.
+        constexpr uint64_t vpx = uint64_t{1} << 63;
+        constexpr int32_t i420 = 0x102; // VPX_IMG_FMT_I420
+        const uint64_t handle = vpx | type << 56 | (parameter(0) & 0xffffffffffff);
+        const auto found = device.video.find(handle);
+        switch (operation) {
+            case initContext: {
+                const auto factory = videoDecoderFactory();
+                auto decoder = factory && type == 1 ? factory(GuestVideoDecoder::Codec::vp9, 0, 0) : nullptr;
+                if (decoder && (found != device.video.end() || device.video.size() < 32))
+                    device.video[handle] = {GuestVideoDecoder::Codec::vp9, std::move(decoder)};
+                return;
+            }
+            case destroyContext:
+                if (found != device.video.end()) device.video.erase(found);
+                return;
+            case decodeImage: {
+                const uint64_t offset = parameter(1), size = parameter(2);
+                if (found != device.video.end() && offset <= room && size <= room - offset)
+                    found->second.decoder->decode({base + offset, size_t(size)}, parameter(3));
+                return;
+            }
+            case getImage: {
+                const uint64_t offset = parameter(7);
+                std::optional<GuestVideoDecoder::Picture> picture;
+                if (found != device.video.end() && offset <= room)
+                    picture = found->second.decoder->picture({base + offset, size_t(room - offset)});
+                result(0, int32_t(picture ? 0 : -1));
+                if (!picture) return;
+                result(8, i420);
+                result(16, uint64_t(picture->width));
+                result(24, uint64_t(picture->height));
+                result(32, picture->pts);
+                return;
+            }
+            case flushImages:
+                if (found != device.video.end()) found->second.decoder->flush();
+                return;
+            default: return;
+        }
+    }
     if (operation == initContext) {
         // Version, coded width and height, output width and height, pixel format (I420 is the only one asked for).
         auto decoder = make(parameter(1), parameter(2));
