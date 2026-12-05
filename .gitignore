@@ -5,3 +5,4 @@
 /.claude/
 /experiments/jit-probe/JITProbe.xcodeproj/
 /experiments/load-probe/LoadProbe.xcodeproj/
+__pycache__/

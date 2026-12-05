@@ -128,18 +128,124 @@ edit("art/runtime/arch/arm64/quick_entrypoints_arm64.S", [
     ("    CFI_RESTORE_STATE_AND_DEF_CFA x28, FRAME_SIZE_SAVE_REFS_AND_ARGS\n", "    CFI_RESTORE_STATE_AND_DEF_CFA x24, FRAME_SIZE_SAVE_REFS_AND_ARGS\n"),
 ], "Nestvane: x25-x28 belong to the host runtime")
 
-# nterp is hand-written around x25-x28. The switch interpreter is used until it is ported.
+# nterp, ART's fast interpreter, is hand-written around x25-x28. It was switched off until 2.4, and
+# apps' Java code ran in the switch interpreter (on an iPhone 14, about a quarter of the processor
+# time of opening an app). Ported here:
+#   x25 xREFS     moves to x24. x24 held the start of the handlers for the computed goto; the start
+#                 is now made at every dispatch (adrp, then the opcode is inserted), in one piece
+#                 of code that every handler ends by branching to: most handlers fill their 64
+#                 bytes, and a third instruction of dispatch does not fit in them. The first set of
+#                 handlers is aligned to 16 KiB at link time, which holds at run time because the
+#                 image has 16 KiB pages; the three other sets are no longer entered.
+#   x26 xCACHE    is the thread plus a constant, and is made where it is used.
+#   x27 xDEXFILE  is read from the method on the frame where a shorty is looked up.
+#   x28 xCSTMP    kept the return type's character over a call: x23 (xINST) does, and the next
+#                 instruction is fetched after the call rather than before. For String.<init> it
+#                 kept the number of the register holding `this`: read from the instruction again.
+# The frame keeps its layout and still stores x25-x28, and never loads them back.
+MAIN = "art/runtime/interpreter/mterp/arm64ng/main.S"
+edit(MAIN, [
+    ("#define xIBASE   x24\n#define xREFS    x25\n#define CFI_REFS 25\n#define xCACHE   x26\n#define xDEXFILE x27\n"
+     "#define wDEXFILE w27  // Used for loading heap references to retrieve the `DexFile` pointer.\n"
+     "#define xCSTMP   x28\n#define wCSTMP   w28\n",
+     "// Nestvane: x25-x28 belong to the host runtime. See experiments/aosp/patch.py in its repository.\n"
+     "#define xREFS    x24\n#define CFI_REFS 24\n#define wRETCHAR w14  // The return type's character while arguments are set up.\n"),
+    (".macro PREPARE_OPCODE_DISPATCH\n    bfi     xIBASE, xINST, #NTERP_HANDLER_SIZE_LOG2, #8\n.endm\n",
+     ".macro PREPARE_OPCODE_DISPATCH\n    .balign 4  // Nestvane: nothing to prepare, GOTO_OPCODE does it all. The generator wants a line here.\n.endm\n"),
+    (".macro GOTO_OPCODE\n    br      xIBASE\n.endm\n",
+     ".macro GOTO_OPCODE\n    b       NterpDispatch\n.endm\n"),
+    ("NterpHandleStringInit:\n",
+     "NterpDispatch:\n    adrp    ip, nterp0_op_nop\n    bfi     ip, xINST, #NTERP_HANDLER_SIZE_LOG2, #8\n    br      ip\n\n"
+     "NterpHandleStringInit:\n"),
+    # The dex file is no longer found while the frame is set up.
+    ("      ldp wDEXFILE, \\access_flags, [x0, #ART_METHOD_DECLARING_CLASS_OFFSET]\n    .else\n"
+     "      ldr wDEXFILE, [x0, #ART_METHOD_DECLARING_CLASS_OFFSET]\n    .endif\n",
+     "      ldr \\access_flags, [x0, #ART_METHOD_ACCESS_FLAGS_OFFSET]\n    .endif\n"),
+    ("    ldr wDEXFILE, [xDEXFILE, #MIRROR_CLASS_DEX_CACHE_OFFSET]\n    UNPOISON_HEAP_REF wDEXFILE\n", ""),
+    ("    ldr xDEXFILE, [xDEXFILE, #MIRROR_DEX_CACHE_DEX_FILE_OFFSET]\n", ""),
+    ("    RESTORE_TWO_REGS x23, x24, 96\n    RESTORE_TWO_REGS x25, x26, 112\n    RESTORE_TWO_REGS x27, x28, 128\n",
+     "    RESTORE_TWO_REGS x23, x24, 96\n"),
+    # The shorty lookup finds the dex file itself, in the register the shorty is returned in.
+    (".macro GET_SHORTY_AND_LENGTH shorty, length, index, slow_path, is_proto_index=0\n",
+     ".macro GET_SHORTY_AND_LENGTH shorty, length, index, slow_path, is_proto_index=0\n"
+     "   // The `DexFile` of the method on the frame, as `ArtMethod::GetDexFile()` without read barrier.\n"
+     "   ldr ip2, [sp]\n"
+     "   ldr wip2, [ip2, #ART_METHOD_DECLARING_CLASS_OFFSET]\n"
+     "   ldr wip2, [ip2, #MIRROR_CLASS_DEX_CACHE_OFFSET]\n"
+     "   UNPOISON_HEAP_REF wip2\n"
+     "   ldr \\shorty, [ip2, #MIRROR_DEX_CACHE_DEX_FILE_OFFSET]\n"),
+    ("     ldr ip2, [xDEXFILE, #DEX_FILE_PROTO_IDS_OFFSET]\n", "     ldr ip2, [\\shorty, #DEX_FILE_PROTO_IDS_OFFSET]\n"),
+    ("     ldp ip, ip2, [xDEXFILE, #DEX_FILE_METHOD_IDS_OFFSET]\n", "     ldp ip, ip2, [\\shorty, #DEX_FILE_METHOD_IDS_OFFSET]\n"),
+    ("   ldr ip2, [xDEXFILE, #DEX_FILE_STRING_IDS_OFFSET]\n   ldr \\shorty, [xDEXFILE, #DEX_FILE_DATA_BEGIN_OFFSET]\n",
+     "   ldr ip2, [\\shorty, #DEX_FILE_STRING_IDS_OFFSET]\n   ldr \\shorty, [\\shorty, #DEX_FILE_DATA_BEGIN_OFFSET]\n"),
+    # The return type's character.
+    ("     ldrb wCSTMP, [xSHORTY]  // load return arg character\n     b .Lsetup_finished_${suffix}\n",
+     "     ldrb wRETCHAR, [xSHORTY]  // load return arg character\n     b .Lsetup_finished_${suffix}\n"),
+    ("     ldrb wCSTMP, [xSHORTY]  // load return arg character\n     b .Lsetup_finished_range_${suffix}\n",
+     "     ldrb wRETCHAR, [xSHORTY]  // load return arg character\n     b .Lsetup_finished_range_${suffix}\n"),
+    # The entry used x24 for the shorty before it became the start of the handlers.
+    ("    GET_SHORTY_AND_LENGTH xIBASE, w9, x10, slow_path=.Lsetup_with_shorty_slow_path\n",
+     "    GET_SHORTY_AND_LENGTH x12, w9, x10, slow_path=.Lsetup_with_shorty_slow_path\n"),
+    ("    GET_SHORTY_AND_LENGTH_SLOW_PATH xIBASE, w9, resume=.Lsetup_with_shorty_continue\n",
+     "    GET_SHORTY_AND_LENGTH_SLOW_PATH x12, w9, resume=.Lsetup_with_shorty_continue\n"),
+    ("    adr xIBASE, nterp3_op_nop\n    ubfiz ip, xIBASE, #2, #14  // (nterp3_op_nop >> 12) & 3) * 16KiB\n    sub xIBASE, xIBASE, ip\n\n"
+     "    // Set xCACHE\n    add xCACHE, xSELF, #THREAD_INTERPRETER_CACHE_OFFSET\n", ""),
+    ("   add      ip, xCACHE, ip2, lsl #4        // entry address within the cache\n",
+     "   add      ip, xSELF, ip2, lsl #4\n   add      ip, ip, #THREAD_INTERPRETER_CACHE_OFFSET  // entry address within the cache\n"),
+    # String.<init>: the register holding `this` is read from the instruction again after the call.
+    ("    ubfx wCSTMP, wARGS, #0, #4        // Remember `this` vreg number in a callee-save register.\n", ""),
+    ("    mov wCSTMP, wARGS                 // Remember `this` vreg number in a callee-save register.\n", ""),
+    (".Ldone_return_stringInit:\n    FETCH_ADVANCE_INST 3\n    GET_VREG w1, wCSTMP               // Get `this`.\n",
+     ".Ldone_return_stringInit:\n    FETCH w9, 2\n    and w9, w9, #0xf\n    FETCH_ADVANCE_INST 3\n    GET_VREG w1, w9                   // Get `this`.\n"),
+    (".Ldone_return_range_stringInit:\n    FETCH_ADVANCE_INST 3\n    GET_VREG w1, wCSTMP               // Get `this`.\n",
+     ".Ldone_return_range_stringInit:\n    FETCH w9, 2\n    FETCH_ADVANCE_INST 3\n    GET_VREG w1, w9                   // Get `this`.\n"),
+    ("      .text\n      .balign 4096\n", "      .text\n      .balign 16384  // Nestvane: see GOTO_OPCODE.\n"),
+], "Nestvane: x25-x28 belong to the host runtime")
+edit_all(MAIN, "    add x9, xIBASE, #1  // shorty + 1  ; ie skip return arg character\n",
+         "    add x9, x12, #1  // shorty + 1  ; ie skip return arg character (Nestvane: x12)\n", 2, "(Nestvane: x12)")
+edit_all(MAIN, "ldrb wCSTMP, [xSHORTY], #1  // load return arg character, advance to args at shorty + 1\n",
+         "ldrb wRETCHAR, [xSHORTY], #1  // load return arg character, advance to args at shorty + 1\n", 2, "ldrb wRETCHAR, [xSHORTY], #1")
+edit_all(MAIN, "   FETCH_ADVANCE_INST ${invoke_code_units}\n%  if is_polymorphic:\n",
+         "   mov wINST, wRETCHAR  // Nestvane: over the call\n%  if is_polymorphic:\n", 2, "mov wINST, wRETCHAR")
+edit_all(MAIN, "   PREPARE_OPCODE_DISPATCH\n%  setup_return_value(\"wCSTMP\")\n",
+         "   mov w9, wINST\n   FETCH_ADVANCE_INST ${invoke_code_units}\n   PREPARE_OPCODE_DISPATCH\n%  setup_return_value(\"w9\")\n", 2, "setup_return_value(\"w9\")")
+# NESTVANE_NO_NTERP in the environment (init.environ.rc of the root) sends everything back to the
+# switch interpreter, for comparing the two with one build and for when nterp is the suspect.
 edit("art/runtime/interpreter/mterp/nterp.cc", [(
     "    case InstructionSet::kThumb2:\n    case InstructionSet::kArm64:\n      return kReserveMarkingRegister && !kUseTableLookupReadBarrier;\n",
     "    case InstructionSet::kThumb2:\n      return kReserveMarkingRegister && !kUseTableLookupReadBarrier;\n"
-    "    case InstructionSet::kArm64:\n      return false;  // Nestvane: nterp uses x25-x28, which belong to the host runtime.\n")],
-    "Nestvane: nterp uses x25-x28")
+    "    case InstructionSet::kArm64: {\n"
+    "      static const bool off = getenv(\"NESTVANE_NO_NTERP\") != nullptr;  // Nestvane: a switch.\n"
+    "      return !off && kReserveMarkingRegister && !kUseTableLookupReadBarrier;\n"
+    "    }\n")],
+    "Nestvane: a switch")
+
+# Reading the thread's cache takes one more instruction now, and two handlers had no room for it.
+INVOKE = "art/runtime/interpreter/mterp/arm64ng/invoke.S"
+edit_all(INVOKE, "#ifdef USE_HEAP_POISONING\n", "#if 1  // Nestvane: as with heap poisoning, to keep the handler in 64 bytes.\n", 2,
+         "Nestvane: as with heap poisoning")
+edit(INVOKE, [
+    ("%  slow_path = '1f' if is_super and range else add_slow_path( \\\n%      invoke_direct_or_super_slow_path, range, is_super)\n",
+     "%  slow_path = add_slow_path(invoke_direct_or_super_slow_path, range, is_super)  # Nestvane: never in the handler\n"),
+    ("   b $helper\n%  if is_super and range:\n1:\n%    invoke_direct_or_super_slow_path(range, is_super)\n", "   b $helper\n"),
+], "Nestvane: never in the handler")
+
+# A method that got hot in a loop is still compiled, and is entered compiled the next time it is
+# called; nterp does not jump into the compiled code in the middle of the loop, because the frame it
+# would hand over lists x25-x28.
+edit("art/runtime/interpreter/mterp/nterp.cc", [(
+    "    if (dex_pc_ptr != nullptr) {\n      // This could be a loop back edge, check if we can OSR.\n",
+    "    dex_pc_ptr = nullptr;  // Nestvane: no on-stack replacement from nterp.\n    if (dex_pc_ptr != nullptr) {\n      // This could be a loop back edge, check if we can OSR.\n")],
+    "Nestvane: no on-stack replacement from nterp")
 
 # ---------------------------------------------------------------- dynamic linker
 # The host translates each system ELF ahead of time for one load address, and tells the linker in
 # the auxiliary vector: entry 0x4e56 points at records of (device, inode, address) and entry 0x4e57
 # is their count. On a real kernel the entries are absent and nothing changes. It is not a system
 # call, because seccomp filters kill a process that makes one they do not know.
+# Since 2.4 a second list, entries 0x4e58 and 0x4e59, has records of (device, inode, offset in the
+# file, address): a library that is loaded straight out of an APK, without being unpacked, is an ELF
+# at an offset of the APK, and the first list cannot name it.
 edit("bionic/linker/linker_phdr.cpp", [(
     "    start = ReserveWithAlignmentPadding(load_size_, kLibraryAlignment, start_alignment, &gap_start_,\n"
     "                                        &gap_size_);\n",
@@ -147,20 +253,33 @@ edit("bionic/linker/linker_phdr.cpp", [(
     "    start = nullptr;\n"
     "    {\n"
     "      struct NestvaneFile { uint64_t device, inode, address; };\n"
+    "      struct NestvanePart { uint64_t device, inode, offset, address; };  // Nestvane: files and offsets\n"
     "      const NestvaneFile* files = reinterpret_cast<const NestvaneFile*>(getauxval(0x4e56));\n"
     "      const uint64_t count = getauxval(0x4e57);\n"
+    "      const NestvanePart* parts = reinterpret_cast<const NestvanePart*>(getauxval(0x4e58));\n"
+    "      const uint64_t part_count = getauxval(0x4e59);\n"
     "      struct stat info;\n"
-    "      if (files != nullptr && fstat(fd_, &info) == 0) {\n"
-    "        for (uint64_t i = 0; i < count; ++i) {\n"
-    "          if (files[i].device != static_cast<uint64_t>(info.st_dev) || files[i].inode != info.st_ino) continue;\n"
-    "          void* fixed = mmap(reinterpret_cast<void*>(files[i].address), load_size_, PROT_NONE,\n"
-    "                             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);\n"
-    "          if (fixed != MAP_FAILED) {\n"
-    "            start = fixed;\n"
-    "            gap_start_ = nullptr;\n"
-    "            gap_size_ = 0;\n"
-    "          }\n"
+    "      uint64_t address = 0;\n"
+    "      if ((files != nullptr || parts != nullptr) && fstat(fd_, &info) == 0) {\n"
+    "        for (uint64_t i = 0; parts != nullptr && i < part_count; ++i) {\n"
+    "          if (parts[i].device != static_cast<uint64_t>(info.st_dev) || parts[i].inode != info.st_ino ||\n"
+    "              parts[i].offset != static_cast<uint64_t>(file_offset_)) continue;\n"
+    "          address = parts[i].address;\n"
     "          break;\n"
+    "        }\n"
+    "        for (uint64_t i = 0; address == 0 && file_offset_ == 0 && files != nullptr && i < count; ++i) {\n"
+    "          if (files[i].device != static_cast<uint64_t>(info.st_dev) || files[i].inode != info.st_ino) continue;\n"
+    "          address = files[i].address;\n"
+    "          break;\n"
+    "        }\n"
+    "      }\n"
+    "      if (address != 0) {\n"
+    "        void* fixed = mmap(reinterpret_cast<void*>(address), load_size_, PROT_NONE,\n"
+    "                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);\n"
+    "        if (fixed != MAP_FAILED) {\n"
+    "          start = fixed;\n"
+    "          gap_start_ = nullptr;\n"
+    "          gap_size_ = 0;\n"
     "        }\n"
     "      }\n"
     "    }\n"
@@ -169,7 +288,7 @@ edit("bionic/linker/linker_phdr.cpp", [(
     "                                          &gap_size_);\n"
     "    }\n"),
     ('#include "linker_phdr.h"\n', '#include "linker_phdr.h"\n\n#include <sys/auxv.h>  // Nestvane\n#include <sys/stat.h>\n')],
-    "Nestvane: the host lists")
+    "Nestvane: files and offsets")
 
 # ---------------------------------------------------------------- hand-written assembly in libraries
 # BoringSSL's generated assembly uses x25-x28 as working registers. Its C implementations do not.
@@ -385,10 +504,23 @@ edit("packages/apps/Launcher3/quickstep/src/com/android/launcher3/taskbar/Taskba
     "            mControllers.cueBarController.onRecentsButtonLayoutChanged(bounds);\n")],
     "Nestvane: not set yet at the first layout")
 
+# On a large screen the home screen puts its search box where the icons of the bottom row are (seen
+# on an iPad Air with the tablet layout: over their upper edge in landscape, over half of them in
+# portrait). The box of this build opens nothing useful, so on a large screen it is given no size.
+edit("packages/apps/Launcher3/src/com/android/launcher3/Hotseat.java", [(
+    "        mQsb.layout(left, top, right, bottom);\n",
+    "        if (dp.getDeviceProperties().isLargeScreen()) {  // Nestvane: no search box over the icons\n"
+    "            mQsb.layout(0, 0, 0, 0);\n"
+    "            return;\n"
+    "        }\n"
+    "        mQsb.layout(left, top, right, bottom);\n")],
+    "Nestvane: no search box over the icons")
+
 # The image's codec service for an emulator hands H.264 and HEVC streams to the host (the phone's
 # decoders, runtime/GuestVideo.hpp). It can have the host draw a picture into a colour buffer or take
 # it as bytes; the host here only gives bytes, so the service always asks for them.
-for codec, name in (("avc", "Avc"), ("hevc", "Hevc")):
+# VP8 and VP9 the same since 2.4 (the host decodes VP9 where iOS has a decoder for it).
+for codec, name in (("avc", "Avc"), ("hevc", "Hevc"), ("vpx", "Vpx")):
     edit("device/generic/goldfish/codecs/c2/decoders/%sdec/C2Goldfish%sDec.cpp" % (codec, name), [(
         "                mEnableAndroidNativeBuffers = true;\n",
         "                mEnableAndroidNativeBuffers = false;  // Nestvane: the host gives bytes\n")],
