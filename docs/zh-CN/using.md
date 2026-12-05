@@ -31,7 +31,7 @@ Android 的共享存储是 iOS“文件”App 里的一个文件夹：**我的 i
 
 ## 相机
 
-Android 有两个相机：iPhone 的后置和前置，都是 640×480。
+Android 有两个相机：iPhone 的后置和前置，照片最大 1920×1080，录像最大 1280×720（2.4 之前都是 640×480）。
 相机应用能拍照、录带声音的视频，存在 `DCIM` 里，所以“文件” App 里也看得到。
 应用第一次打开相机时，iOS 会问是否允许 Nestvane 使用相机。
 iOS 设置 → 隐私与安全性 → 相机里 Nestvane 关着时，Android 的相机启动失败，到那里打开。
@@ -41,7 +41,7 @@ iOS 设置 → 隐私与安全性 → 相机里 Nestvane 关着时，Android 的
 
 More → Settings 是 Nestvane 自己的设置：版本、共享文件在哪里、**120 Hz**（ProMotion 屏幕上才有，更流畅也更耗电，下次启动 Android 时生效）、**Allow root** 和请求过 root 的应用、**Check for updates**。
 
-iPad 上还有 **Tablet layout (experimental)**：打开后 Android 从下次启动起按平板的方式排版，带任务栏。默认关着。它只在 iPhone 上按平板的尺寸试过，还没有在 iPad 上试；如果打开后 Android 显示不正常，在这里关掉再重新启动 Android。
+iPad 上还有 **Tablet layout**，从 2.4 起默认开着：Android 按平板的方式排版，带任务栏，Settings 和支持的应用分成两栏。关掉后 Android 按手机的方式排版，画面清晰、铺满屏幕。开关从下次启动 Android 起生效。
 
 Android 自己的设置里 Wi-Fi 和蓝牙显示为关着，蓝牙打不开：Nestvane 里没有这些硬件。Android 照样能上网，走的是 iPhone 的 Wi-Fi 或蜂窝。
 

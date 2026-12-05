@@ -40,7 +40,7 @@ Pictures and videos open in Android with Nestvane's small viewer.
 
 ## Camera
 
-Android has two cameras, the iPhone's back camera and its front one, each 640×480.
+Android has two cameras, the iPhone's back camera and its front one, each with photos up to 1920×1080 and video up to 1280×720 (640×480 before 2.4).
 Camera apps take photos and record video with sound; what they save goes into `DCIM` and so appears in the Files app too.
 The first time an app opens a camera, iOS asks whether Nestvane may use it.
 If Camera is off for Nestvane in iOS Settings → Privacy & Security → Camera, Android's camera fails to start: turn it on there.
@@ -50,7 +50,7 @@ Apps that use either camera interface work (Camera2, and since 1.14 the older Ca
 
 More → Settings has Nestvane's own settings: its version, where the shared files are, **120 Hz** on a ProMotion screen (smoother, uses more battery; it applies from the next start of Android), **Allow root** and the apps that asked for it, and **Check for updates**.
 
-On an iPad there is also **Tablet layout (experimental)**: Android then lays its screens out as on a tablet, with a taskbar, from the next time it starts. It is off at first. It was only tried at a tablet's size on an iPhone, not on an iPad; if Android does not show properly with it, turn it off here and start Android again.
+On an iPad there is also **Tablet layout**, on at first since 2.4: Android lays its screens out as on a tablet, with a taskbar, and with two panes in Settings and in apps that have them. Turned off, Android is laid out as on a phone, sharp and filling the screen. The switch takes effect the next time Android starts.
 
 Android's own Settings show Wi-Fi and Bluetooth as off, and Bluetooth cannot be turned on: there is no such hardware inside Nestvane. Android is online all the same, over the iPhone's Wi-Fi or cellular connection.
 

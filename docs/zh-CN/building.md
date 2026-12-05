@@ -178,7 +178,7 @@ usage: build-native-code.py <output directory> <tree>... [--only <substring>]...
 只传模块那一层目录（`out/target/product/emu64a16k/apex`，`experiments/aosp/fetch.sh` 取回来的那份）：把整棵产品目录传进去，`/system` 里的文件会再算一遍，留给翻译的客体地址（`0x8000_0000` 到 `0xFFF0_0000`）不够放。
 只要文件、它的地址和改写器都没变，翻译就在多次运行之间保留。脚本自己的注释说，全部翻译一遍要一刻钟。
 
-`--used <清单>` 让一部分翻译不进 framework。清单由运行时在 `NESTVANE_NATIVE_USED=1` 下打印的 `native module used: <key> <base> <name>` 行组成。`prepare-ios-native.sh` 不传这个选项；`results/G0.md` 里记录的那个更小的构建，是带着它直接运行 `build-native-code.py` 得到的。
+`--used <清单>` 让一部分翻译不进 framework。清单由运行时在 `NESTVANE_NATIVE_USED=1` 下打印的 `native module used: <key> <base> <name>` 行组成。`prepare-ios-native.sh` 不传这个选项；发版时带着它、用同样的目录再运行一次 `build-native-code.py`。2.4 发布用的清单是 `results/used-modules-2.4.txt`（iPhone 14 上两次会话；iPad Air 平板布局下的一次没有多出任何一项）：2094 份翻译留 1296 份。
 
 ## 第 7 步：构建渲染器
 

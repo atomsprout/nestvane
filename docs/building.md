@@ -184,7 +184,7 @@ The second and later `<tree>` arguments are directories with unpacked APEX modul
 Pass the directory of the modules only (`out/target/product/emu64a16k/apex`, as `experiments/aosp/fetch.sh` brings it): with the whole product tree the files of `/system` are counted a second time and the guest addresses set aside for translations (`0x8000_0000` to `0xFFF0_0000`) run out.
 Translations are kept between runs while the file, its address and the rewriter stay the same. The script's own comment puts a full translation at a quarter of an hour.
 
-`--used <list>` leaves translations out of the frameworks. The list is made of the lines `native module used: <key> <base> <name>` that the runtime prints when run with `NESTVANE_NATIVE_USED=1`. `prepare-ios-native.sh` does not pass this option; the smaller build recorded in `results/G0.md` was made by running `build-native-code.py` with it.
+`--used <list>` leaves translations out of the frameworks. The list is made of the lines `native module used: <key> <base> <name>` that the runtime prints when run with `NESTVANE_NATIVE_USED=1`. `prepare-ios-native.sh` does not pass this option; a release is made by running `build-native-code.py` again with it and the same trees. The list of the 2.4 release is `results/used-modules-2.4.txt` (two sessions on an iPhone 14; a session on an iPad Air in the tablet layout added nothing): 1296 of 2094 translations stay.
 
 ## Step 7: build the renderer
 

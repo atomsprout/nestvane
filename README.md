@@ -96,14 +96,12 @@ for the app** gives that code the system it expects.
   file you keep where you like; Restore Android puts one back.
 - **The device's storage.** Android's Storage page shows the size of the volume Nestvane is on and what is free on it.
 - **Clearing background apps.** Touch and hold Home in Nestvane's bar to close the apps in the background.
+- **A tablet's layout on an iPad.** Android is laid out as on a tablet there, with a taskbar and two panes in Settings;
+  a switch in the app's Settings gives the phone's layout instead.
 
 ## What does not work yet
 
-- **Hardware decoding of VP9 and AV1, and all hardware encoding.** These are still done in software. The cameras
-  give 640×480 only.
-- **A tablet's layout on an iPad.** Android is laid out as on a phone there, sharp and filling the screen.
-  A Tablet layout switch in the app's Settings is an experiment: on an iPad Air with 1.25 Android starts and apps show,
-  but the home screen's search box lies over the icons of the dock.
+- **Hardware decoding of VP9 and AV1, and all hardware encoding.** These are still done in software.
 - **Google's own apps and Play services** are not included; this is AOSP. microG stands in for Play services when you
   turn it on, and apps that need them may work through it; few have been tried.
 - **Programs that Termux installs are slow**: none of them is translated, so all of their code is interpreted. A

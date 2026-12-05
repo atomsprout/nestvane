@@ -25,7 +25,7 @@ for round in 1 2 3; do
 done
 taps+=",launch:com.android.settings:0:8,shell1:0:0:2"
 environment=$(python3 -c 'import json, sys
-settings = {"NESTVANE_TEST_SWIPE": "1", "NESTVANE_INIT_SNAPSHOT_SECONDS": "600",
+settings = {"NESTVANE_TEST_SWIPE": "1", "NESTVANE_INIT_SNAPSHOT_SECONDS": "405",
             "NESTVANE_LOG_MATCH": "Nestvane: ended,Nestvane: the index,Fatal signal,FATAL EXCEPTION,ANR in,Displayed",
             "NESTVANE_TEST_TAPS": sys.argv[1],
             "NESTVANE_TEST_SHELL1": "dumpsys activity activities | grep -m1 topResumedActivity >> /data/media/0/nestvane-test/fg.txt"}
@@ -34,10 +34,12 @@ print(json.dumps(settings))' "$taps" "$more")
 # The list of apps in front starts empty.
 xcrun devicectl device copy to --device $device --domain-type appDataContainer --domain-identifier $bundle \
     --source /dev/null --destination Documents/Android/nestvane-test/fg.txt >/dev/null 2>&1
-xcrun devicectl device process launch --device $device --terminate-existing --environment-variables "$environment" $bundle \
-    >/dev/null 2>&1 || { echo "launch failed (is the device unlocked?)"; exit 1; }
+# $NESTVANE_REGRESS_ARGS: arguments for the app, such as "-TabletLayout NO".
+xcrun devicectl device process launch --device $device --terminate-existing --environment-variables "$environment" \
+    -- $bundle ${=NESTVANE_REGRESS_ARGS:-} > $out/launch.log 2>&1 ||
+    { grep -q "could not be determined" $out/launch.log || { echo "launch failed (is the device unlocked?)"; exit 1; }; }
 sleep 420
-for file in boot-progress.txt boot-milestones.txt Android/nestvane-test/fg.txt; do
+for file in boot-progress.txt boot-milestones.txt guest-live.txt Android/nestvane-test/fg.txt; do
     xcrun devicectl device copy from --device $device --domain-type appDataContainer --domain-identifier $bundle \
         --source Documents/$file --destination $out/${file:t} >/dev/null 2>&1
 done
@@ -51,6 +53,10 @@ while read -r line; do
     if [[ -n "$want" && "$line" == *"$want/"* ]]; then right=$((right + 1)); else echo "check $checked: wanted $want, got: ${line:0:140}"; fi
 done < $out/fg.txt
 echo "in front: $right/${#expected} (lines $checked)"
+# The app's memory 405 s in, with the last apps open, and the most it had (guest-live.txt).
+awk '/iOS physical footprint bytes/ && !/peak/ { now = $NF } /peak iOS physical footprint/ { peak = $NF }
+     /limit remaining/ { left = $NF }
+     END { if (peak) printf "memory: %.2f GB at the end, %.2f GB at most, %.2f GB below the limit of iOS\n", now / 1e9, peak / 1e9, left / 1e9 }' $out/guest-live.txt 2>/dev/null
 echo "ended by Nestvane: $(grep -a -c 'Nestvane: ended' $out/boot-progress.txt)"
 grep -a 'Nestvane: ended' $out/boot-progress.txt | cut -c1-160
 echo "index of waiting threads wrong: $(grep -a -c 'Nestvane: the index' $out/boot-progress.txt)"

@@ -511,7 +511,7 @@ static NSString* const GoogleServicesKey = @"GoogleServices";
 // Built-in root: whether it is on (from the next start of Android), and each app's answer, kept as
 // RootGrantPrefix + package name. Apps are asked the first time they start su.
 static NSString* const RootEnabledKey = @"RootEnabled";
-// On an iPad: Android is given a tablet's density, and lays its screens out as on a tablet (1.16, off by default).
+// On an iPad: Android is given a tablet's density, and lays its screens out as on a tablet (on by default since 2.4).
 static NSString* const TabletLayoutKey = @"TabletLayout";
 // The optional JIT (2.0, runtime/Jit.hpp): from the next launch, code that has no translation runs natively
 // when a debugger attaches as the app starts (StikDebug; Xcode or lldb on iOS 17.0-17.3).
@@ -1203,11 +1203,11 @@ static void AskForRoot(NSString* name) {
         @{@"title": @"Android", @"footer": [(fast
               ? @"120 Hz makes motion smoother and uses more battery. It takes effect the next time Android starts. Files you put into the Android folder appear in Android within a few seconds."
               : @"Files you put into the Android folder appear in Android within a few seconds.")
-              stringByAppendingString:tablet ? @" Tablet layout makes Android lay its screens out as on a tablet, from the next time it starts. It is new: turn it off here if Android does not show properly." : @""],
+              stringByAppendingString:tablet ? @" Tablet layout makes Android lay its screens out as on a tablet; turned off, they are laid out as on a phone. It takes effect the next time Android starts." : @""],
           @"rows": [@[row(@"cpu", @"Android version", @"17", nil), row(@"display", @"Display", rate, nil)]
               arrayByAddingObjectsFromArray:[[(fast ? @[@{@"symbol": @"gauge.with.dots.needle.67percent", @"title": @"120 Hz",
                                                          @"detail": @"", @"url": @"", @"switch": Display120HzKey}] : @[])
-              arrayByAddingObjectsFromArray:(tablet ? @[@{@"symbol": @"rectangle.split.2x1", @"title": @"Tablet layout (experimental)",
+              arrayByAddingObjectsFromArray:(tablet ? @[@{@"symbol": @"rectangle.split.2x1", @"title": @"Tablet layout",
                                                           @"detail": @"", @"url": @"", @"switch": TabletLayoutKey}] : @[])]
               arrayByAddingObject:row(@"folder", @"Shared files", @"Open in Files", files)]]},
         @{@"title": @"Speed", @"footer": JITFooter(),
@@ -2241,12 +2241,9 @@ static bool ApkContent(NSData* data) {
             setenv("NESTVANE_GOOGLE_SERVICES", [NSUserDefaults.standardUserDefaults boolForKey:GoogleServicesKey] ? "1" : "0", 1);
             // On an iPad the display has several times a phone's pixels. Android is told they are as
             // many times denser, so that its screens are laid out as on a phone and drawn sharp.
-            // With the tablet layout chosen in the settings, the short side is 800 of Android's units
-            // instead of 590, which is a tablet to Android: a taskbar, and two panes where apps have
-            // them. It is off by default: before 1.16 the launcher stopped as it started at such a
-            // density (fixed in the image), and apps' windows were not drawn on an iPad on 2026-11-23
-            // (see results/G0.md). On 2026-11-29 an iPad Air with 1.25 drew them; the home screen's search
-            // box lies over the dock's icons there, so it stays off by default.
+            // With the tablet layout, the short side is 800 of Android's units instead of 590, which
+            // is a tablet to Android: a taskbar, and two panes where apps have them. It is the default
+            // on an iPad since 2.4 (registered in main); the switch in the settings turns it off.
             if (!getenv("NESTVANE_DISPLAY_DENSITY") && std::min(displaySize.width, displaySize.height) > defaultGuestWidth) {
                 const bool tablet = [NSUserDefaults.standardUserDefaults boolForKey:TabletLayoutKey];
                 const double shortSide = tablet ? 800.0 : 590.0;
@@ -2919,6 +2916,9 @@ static void StartReadAhead() {
 }
 
 int main(int argc, char* argv[]) {
+    // The tablet layout is the default on an iPad since 2.4 (the search box no longer lies over the
+    // dock, and Settings has two panes); the switch in the settings turns it off.
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{TabletLayoutKey: @(UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad)}];
     // NESTVANE_ADDRESS_MAP=1: before Android starts, the limits iOS gave this process (memory, address
     // range) and how much address space can still be reserved, in 64 MiB pieces, given back at once.
     if (const char* map = getenv("NESTVANE_ADDRESS_MAP"); map && std::string_view(map) == "1") {
