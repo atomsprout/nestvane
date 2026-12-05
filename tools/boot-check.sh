@@ -49,9 +49,14 @@ for start in $(seq 1 $starts); do
     # restart of the phone, an alert that only its owner can answer): it is in front all the same and
     # runs as fast, so the start is measured and the line says so. One in the background is not measured.
     for attempt in 1 2 3; do
-        xcrun devicectl device process launch --device $device --terminate-existing \
-            --environment-variables "{\"NESTVANE_INIT_SNAPSHOT_SECONDS\":\"25\"${BOOT_CHECK_ENV:+,$BOOT_CHECK_ENV}}" $bundle > $out/launch.log 2>&1 ||
-            { echo "launch failed (is the device unlocked?): see $out/launch.log"; exit 2; }
+        # devicectl now and then says it could not determine the process identifier of an app it did
+        # start (an iPad Air, 2026-12-05): that start is made again.
+        for try in 1 2 3; do
+            xcrun devicectl device process launch --device $device --terminate-existing \
+                --environment-variables "{\"NESTVANE_INIT_SNAPSHOT_SECONDS\":\"25\"${BOOT_CHECK_ENV:+,$BOOT_CHECK_ENV}}" $bundle > $out/launch.log 2>&1 && break
+            grep -q "could not be determined" $out/launch.log && [[ $try -lt 3 ]] && { sleep 3; continue; }
+            echo "launch failed (is the device unlocked?): see $out/launch.log"; exit 2
+        done
         sleep 6
         rm -f $out/boot-milestones.txt
         xcrun devicectl device copy from --device $device --domain-type appDataContainer --domain-identifier $bundle \
