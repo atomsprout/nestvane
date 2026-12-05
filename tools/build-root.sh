@@ -8,8 +8,7 @@
 #
 # The product tree (experiments/aosp/fetch.sh: system/ and apex/ with the modules unpacked) gives
 # Android's software codecs and the media helper services. Without it the root has neither, and
-# differs from a release's in that (tools/compare-roots.py lists the differences). This option has
-# not been run yet: the Mac had no such tree when it was written.
+# differs from a release's in that (tools/compare-roots.py lists the differences).
 #
 # Not done here:
 # - Files of later builds than the emulator image, where the image is older than the release: they
@@ -18,7 +17,8 @@
 set -euo pipefail
 serial=${1:?usage: build-root.sh <emulator serial> <new output directory> [<product tree>]}
 output=${2:A}
-tree=(${3:+--build-tree ${3:A}})
+tree=()
+[[ -z ${3:-} ]] || tree=(--build-tree ${3:A})
 cd "${0:A:h}/.."
 [[ ! -e $output ]] || { echo "$output exists" >&2; exit 1; }
 mkdir -p "$output"
@@ -39,4 +39,8 @@ tools/build-overlays.sh "$output/root"
 NESTVANE_PAGE_SIZE=16384 tools/prepare-property-reader.sh "$output/root"
 # 6. Android System WebView.
 tools/add-webview.sh "$output/root"
+# 7. Compiled code of apps in modules for hardware the guest does not have: a release leaves it out.
+for module in adservices bt healthfitness nfcservices ondevicepersonalization rkpd webapp wifi; do
+    find "$output/root/system/framework/oat/arm64" -name "apex@com.android.$module@*.odex" -delete
+done
 du -sh "$output/root"

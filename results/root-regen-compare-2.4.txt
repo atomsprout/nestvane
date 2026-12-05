@@ -1,0 +1,62 @@
+1800 files and links in generated/root-2.4/root, 1807 in generated/native-app/android17-init-root, 1770 the same
+
+only in generated/root-2.4/root: 0
+
+only in generated/native-app/android17-init-root: 7
+  system/framework: 7
+    system/framework/oat/arm64/apex@com.android.adservices@javalib@service-adservices.jar@classes.odex
+    system/framework/oat/arm64/apex@com.android.adservices@javalib@service-sdksandbox.jar@classes.odex
+    system/framework/oat/arm64/apex@com.android.bt@javalib@service-bluetooth.jar@classes.odex
+    system/framework/oat/arm64/apex@com.android.healthfitness@javalib@service-healthfitness.jar@classes.odex
+    system/framework/oat/arm64/apex@com.android.ondevicepersonalization@javalib@service-ondevicepersonalization.jar@classes.odex
+    system/framework/oat/arm64/apex@com.android.rkpd@javalib@service-rkp.jar@classes.odex
+    system/framework/oat/arm64/apex@com.android.wifi@javalib@service-wifi.jar@classes.odex
+
+different: 30
+  system/framework: 11
+    system/framework/nestvane-clean.jar
+    system/framework/nestvane-labels.jar
+    system/framework/nestvane-rotation.jar
+    system/framework/nestvane-sms.jar
+    system/framework/oat/arm64/apex@com.android.nfcservices@priv-app@NfcNciApex@CP2A.260605.016@NfcNciApex.apk@classes.vdex
+    system/framework/oat/arm64/apex@com.android.permission@priv-app@PermissionController@CP2A.260605.016@PermissionController.apk@classes.vdex
+    system/framework/oat/arm64/apex@com.android.rkpd@priv-app@rkpdapp@CP2A.260605.016@rkpdapp.apk@classes.vdex
+    system/framework/oat/arm64/apex@com.android.tethering@priv-app@ServiceConnectivityResources@CP2A.260605.016@ServiceConnectivityResources.apk@classes.vdex
+    system/framework/oat/arm64/apex@com.android.webapp@priv-app@WebAppService@CP2A.260605.016@WebAppService.apk@classes.vdex
+    system/framework/oat/arm64/apex@com.android.wifi@app@OsuLogin@CP2A.260605.016@OsuLogin.apk@classes.vdex
+    system/framework/oat/arm64/apex@com.android.wifi@app@WifiDialog@CP2A.260605.016@WifiDialog.apk@classes.vdex
+  system_ext/priv-app: 3
+    system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk
+    system_ext/priv-app/Launcher3QuickStep/oat/arm64/Launcher3QuickStep.odex
+    system_ext/priv-app/Launcher3QuickStep/oat/arm64/Launcher3QuickStep.vdex
+  system/apex: 2
+    system/apex/com.android.art.apex
+    system/apex/com.android.runtime.apex
+  nestvane-metadata/selinux-fscreate-access.txt: 1
+    nestvane-metadata/selinux-fscreate-access.txt
+  nestvane-metadata/selinux-hwservice-access.txt: 1
+    nestvane-metadata/selinux-hwservice-access.txt
+  nestvane-metadata/selinux-keystore-access.txt: 1
+    nestvane-metadata/selinux-keystore-access.txt
+  nestvane-metadata/selinux-keystore-key-access.txt: 1
+    nestvane-metadata/selinux-keystore-key-access.txt
+  nestvane-metadata/selinux-process-transition.txt: 1
+    nestvane-metadata/selinux-process-transition.txt
+  nestvane-metadata/selinux-property-access.txt: 1
+    nestvane-metadata/selinux-property-access.txt
+  nestvane-metadata/selinux-service-access.txt: 1
+    nestvane-metadata/selinux-service-access.txt
+  odm/etc: 1
+    odm/etc/build.prop
+  product/etc: 1
+    product/etc/build.prop
+  system/app: 1
+    system/app/NestvaneViewer/NestvaneViewer.apk
+  system/bin: 1
+    system/bin/bootstrap/linker64
+  system/build.prop: 1
+    system/build.prop
+  system_ext/etc: 1
+    system_ext/etc/build.prop
+  vendor/bin: 1
+    vendor/bin/hw/android.hardware.media.c2-service-goldfish

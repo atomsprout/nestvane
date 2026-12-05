@@ -1786,6 +1786,13 @@ service nestvane-wake-display /system/bin/cmd power wakeup
                         {reinterpret_cast<const uint8_t*>(wakeDisplay.data()), wakeDisplay.size()});
             linux.alias("/dev/kmsg_debug", "/dev/kmsg");
         }
+        if (std::getenv("NESTVANE_NO_NTERP")) {
+            // ART's fast interpreter (ported off x25-x28 in 2.4, experiments/aosp/patch.py) reads this
+            // from its environment and leaves everything to the switch interpreter, as before 2.4.
+            static constexpr std::string_view noNterp = "on early-init\n    export NESTVANE_NO_NTERP 1\n";
+            linux.mount("/system/etc/init/nestvane-no-nterp.rc",
+                        {reinterpret_cast<const uint8_t*>(noNterp.data()), noNterp.size()});
+        }
         if (expectSmoke) {
             static constexpr std::string_view smoke = R"rc(
 on property:sys.boot_completed=1
