@@ -223,11 +223,23 @@ def main():
             # The system server loads every module's service jar, whether its hardware exists or not.
             if "@javalib@service-" in job[5]:
                 return True
+            # Compiled Java code stays, whatever module it is of: on an iPhone 17 Pro the device lock
+            # controller started at every start of Android and, with its .odex interpreted in place,
+            # stopped with SIGSEGV (2026-12-05, the first build of 2.4).
+            if job[5].endswith((".odex", ".oat")) and not job[5].startswith("~spare"):
+                return True
             return not job[5].startswith("~spare") and not any(
                 "/%s/" % module in job[5] or "apex@%s@" % module in job[5] or "/%s." % module in job[5] for module in UNUSED_MODULES)
         left_out = [job for job in jobs if not wanted(job)]
         jobs = [job for job in jobs if wanted(job)]
         print("left out=%d of %d" % (len(left_out), len(left_out) + len(jobs)), flush=True)
+        def megabytes(some):
+            return sum(os.path.getsize(os.path.join(objects, job[0] + ".o")) for job in some
+                       if os.path.exists(os.path.join(objects, job[0] + ".o"))) >> 20
+        spares = [job for job in left_out if job[5].startswith("~spare")]
+        print("  spare copies: %d, %d MiB; modules of absent hardware: %d, %d MiB" % (
+            len(spares), megabytes(spares), len(left_out) - len(spares),
+            megabytes([job for job in left_out if not job[5].startswith("~spare")])), flush=True)
 
     failed = set()
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(4, (os.cpu_count() or 8) - 2)) as pool:

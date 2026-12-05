@@ -17,6 +17,7 @@
 #
 # BOOT_CHECK_ENV='"NAME":"value",...' adds settings to every start, for comparing one change on and off
 # with the same build; such a run is not a release check and is never recorded.
+# BOOT_CHECK_ARGS='-TabletLayout NO' gives the app arguments, for the same purpose; do not record such a run.
 #
 # Compare like with like: the same device, the same apps installed (more apps, slower start), the device
 # cooled down and left alone during the run. Build and install the app first (tools/regress-device.sh
@@ -53,7 +54,7 @@ for start in $(seq 1 $starts); do
         # start (an iPad Air, 2026-12-05): that start is made again.
         for try in 1 2 3; do
             xcrun devicectl device process launch --device $device --terminate-existing \
-                --environment-variables "{\"NESTVANE_INIT_SNAPSHOT_SECONDS\":\"25\"${BOOT_CHECK_ENV:+,$BOOT_CHECK_ENV}}" $bundle > $out/launch.log 2>&1 && break
+                --environment-variables "{\"NESTVANE_INIT_SNAPSHOT_SECONDS\":\"25\"${BOOT_CHECK_ENV:+,$BOOT_CHECK_ENV}}" -- $bundle ${=BOOT_CHECK_ARGS:-} > $out/launch.log 2>&1 && break
             grep -q "could not be determined" $out/launch.log && [[ $try -lt 3 ]] && { sleep 3; continue; }
             echo "launch failed (is the device unlocked?): see $out/launch.log"; exit 2
         done
