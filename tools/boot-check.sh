@@ -26,7 +26,7 @@ cd "${0:A:h}/.."
 device=${1:?usage: boot-check.sh <device UDID> [--record]}
 record=${2:-}
 bundle=com.atomsprout.nestvane
-out=generated/boot-check
+out=${NESTVANE_BOOT_CHECK_OUT:-generated/boot-check}
 baseline=results/boot-baseline.txt
 mkdir -p $out
 

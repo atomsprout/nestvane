@@ -9,13 +9,13 @@
 # Wikipedia and the WebView test app (dev.nestvane.webview). The device has to be unlocked and has to
 # stay so; the run takes about eight minutes. Prints how many of the 25 checks found the right app in
 # front, the apps Nestvane ended for lack of address space, and fatal signals, exceptions and ANRs from
-# Android's log. Results are left in generated/regress-apps/.
+# Android's log. Results are left in generated/regress-apps/, or in $NESTVANE_REGRESS_OUT (to run two devices at once).
 set -uo pipefail
 cd "${0:A:h}/.."
 device=${1:?usage: regress-apps.sh <device UDID> [more environment]}
 more=${2:-}
 bundle=com.atomsprout.nestvane
-out=generated/regress-apps
+out=${NESTVANE_REGRESS_OUT:-generated/regress-apps}
 rm -rf $out && mkdir -p $out
 apps=(org.fossify.clock com.nononsenseapps.feeder de.danoeh.antennapod im.vector.app org.telegram.messenger.web org.wikipedia dev.nestvane.webview)
 taps="home:0:0:8"

@@ -1650,6 +1650,21 @@ service nestvane-trim /system/bin/sh /system/etc/nestvane/trim.sh
         linux.commitsBeside = !std::getenv("NESTVANE_SYNC_INLINE");
         linux.imageOpened = noteImageOpened;
         linux.imageFileMapped = imageFileMapped;
+        // NESTVANE_LOW_RAM=0 takes Android's low-memory profile away (tools/prepare-boot-image.py sets
+        // it): with it Android has no multi-window, and so no two panes in Settings on a tablet.
+        // Before the root's files: the first file mounted at a path stays.
+        if (const char* low = std::getenv("NESTVANE_LOW_RAM"); low && *low == '0') {
+            if (const auto properties = files.find("/system/build.prop"); properties != files.end()) {
+                static std::string text;
+                const auto bytes = properties->second.bytes();
+                text.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+                constexpr std::string_view on = "ro.config.low_ram=true";
+                if (const auto at = text.find(on); at != std::string::npos) {
+                    text.replace(at, on.size(), "ro.config.low_ram=false");
+                    linux.mount("/system/build.prop", {reinterpret_cast<const uint8_t*>(text.data()), text.size()});
+                }
+            }
+        }
         for (const auto& [path, file] : files) linux.mount(path, file.bytes());
         if (const auto bootconfig = files.find("/nestvane-metadata/bootconfig"); bootconfig != files.end()) {
             static std::string configuration;

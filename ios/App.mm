@@ -2250,7 +2250,13 @@ static bool ApkContent(NSData* data) {
             if (!getenv("NESTVANE_DISPLAY_DENSITY") && std::min(displaySize.width, displaySize.height) > defaultGuestWidth) {
                 const bool tablet = [NSUserDefaults.standardUserDefaults boolForKey:TabletLayoutKey];
                 const double shortSide = tablet ? 800.0 : 590.0;
-                if (tablet) setenv("NESTVANE_TABLET_LAYOUT", "1", 0);
+                if (tablet) {
+                    setenv("NESTVANE_TABLET_LAYOUT", "1", 0);
+                    // Two panes need Android's multi-window, which its low-memory profile switches off
+                    // (tools/prepare-boot-image.py sets the profile for phones). An iPad with 8 GB gets
+                    // the full profile with the tablet layout; Android then keeps more processes.
+                    if (NSProcessInfo.processInfo.physicalMemory >= 7ull << 30) setenv("NESTVANE_LOW_RAM", "0", 0);
+                }
                 const int density = int(std::lround(160.0 * std::min(displaySize.width, displaySize.height) / shortSide));
                 setenv("NESTVANE_DISPLAY_DENSITY", @(density).stringValue.UTF8String, 1);
             }

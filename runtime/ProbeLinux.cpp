@@ -8193,7 +8193,8 @@ bool ProbeLinux::ownerMayChown(uint32_t owner, uint32_t uid, uint32_t gid) const
 }
 
 bool ProbeLinux::canSpecializeApp(std::string_view label) const {
-    constexpr std::string_view zygote = "u:r:zygote:s0", webViewZygote = "u:r:webview_zygote:s0";
+    constexpr std::string_view zygote = "u:r:zygote:s0", webViewZygote = "u:r:webview_zygote:s0",
+                               appZygote = "u:r:app_zygote:";
     const auto& process = *current->process;
     if (!validAppProcessContext(label)) return false;
     const auto parent = threads.find(process.parent);
@@ -8202,6 +8203,11 @@ bool ProbeLinux::canSpecializeApp(std::string_view label) const {
     if (process.context == webViewZygote) {
         // WebView's zygote starts renderers, each an isolated app with an isolated uid.
         if (parent->second.process->context != webViewZygote || !label.starts_with("u:r:isolated_app:") ||
+            uid % 100000 < 90000) return false;
+    } else if (process.context.starts_with(appZygote)) {
+        // An app's own zygote (android:useAppZygote) starts that app's isolated services the same way.
+        // Telegram's widget service is one: it stopped each time it was started (2026-12-05).
+        if (!parent->second.process->context.starts_with(appZygote) || !label.starts_with("u:r:isolated_app:") ||
             uid % 100000 < 90000) return false;
     } else if (process.context != zygote || parent->second.process->context != zygote ||
                parent->second.process->userIds[0] != 0) {
@@ -9880,16 +9886,17 @@ void ProbeLinux::wakePollers(const EventState* changedEvent, bool binderOnly, co
     pollersToWake.clear();
     // NESTVANE_WAKE_REPORT=1: who wakes how many, by the caller's address (for atos), in the report.
     static const bool wakeReport = std::getenv("NESTVANE_WAKE_REPORT");
-    // A wake-up that names what changed passes by the threads that have named other things they wait
-    // for. NESTVANE_WAKE_ALL=1 wakes them all again, as before 2.3. With an earlier build system_suspend
-    // aborted (Scudo, invalid chunk state when deallocating) in 3 of 10 runs of the app regression on an
-    // iPad Air with this, and in none of 10 on the build of 2.2; why is not known (results/G0.md, 2026-12-03).
-    static const bool wakeAll = std::getenv("NESTVANE_WAKE_ALL");
+    // With NESTVANE_WAKE_NAMED=1 a wake-up that names what changed passes by the threads that have named
+    // other things they wait for. Off by default: with it system_suspend aborted (Scudo, invalid chunk
+    // state when deallocating) in 3 of 10 runs of the app regression on an iPad Air (results/G0.md,
+    // 2026-12-03) and, on by default for a day, once more on 2026-12-05; why is not known.
+    static const bool wakeAll = !std::getenv("NESTVANE_WAKE_NAMED");
     // Work that any idle thread of a process may take (BinderConnection::incoming) wakes one thread that
     // waits in the Binder call, as Linux picks one (binder_select_thread_ilocked): the others would find
     // the queue empty and wait again. The thread that takes the work wakes the next one while more is
-    // left (binderWriteRead). NESTVANE_BINDER_WAKE_ALL=1 wakes every idle thread, as before 2.3.
-    static const bool binderOne = !std::getenv("NESTVANE_BINDER_WAKE_ALL");
+    // left (binderWriteRead). Only with NESTVANE_BINDER_WAKE_ONE=1: it changes the same timing as the
+    // wake-ups by name, and waits with them for that abort to be understood.
+    static const bool binderOne = std::getenv("NESTVANE_BINDER_WAKE_ONE");
     binderHandedTo.clear();
     const size_t wakeSlot = wakeReport ? (reinterpret_cast<uintptr_t>(__builtin_return_address(0)) >> 2) % wakeCallers.size() : 0;
     for (const WaitField* field : waitIndex.pollers) {

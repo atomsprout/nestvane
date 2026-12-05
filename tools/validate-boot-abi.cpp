@@ -40,6 +40,9 @@ static uint32x4_t nativeSha256Instruction(unsigned instruction, uint32x4_t dest,
 #endif
 
 int main() {
+    // The two ways of waking that are off by default are what the checks below were written for.
+    setenv("NESTVANE_WAKE_NAMED", "1", 1);
+    setenv("NESTVANE_BINDER_WAKE_ONE", "1", 1);
     {
         // LD1R to LD4R: one element for each of up to four vectors, in every lane of it. Go's
         // assembly uses LD4R, and the interpreter had only LD1R.
