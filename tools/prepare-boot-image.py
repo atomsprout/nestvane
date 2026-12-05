@@ -775,6 +775,9 @@ def main():
     parser.add_argument("--prebuilt-code", action="store_true",
                         help="The image carries compiled code for its own collector (a build patched by "
                              "experiments/aosp/patch.py): keep its boot image and take its compiled code")
+    parser.add_argument("--build-tree", type=Path,
+                        help="The build's product tree (experiments/aosp/fetch.sh: system/ and apex/ with the modules "
+                             "unpacked): adds the media helper services and the software codecs from it")
     parser.add_argument("--smoke-apk", type=Path,
                         help="Stage the APK from tools/build-smoke-apk.sh for an install and launch check")
     parser.add_argument("--tethering-loader", type=Path,
@@ -796,6 +799,13 @@ def main():
         parser.error("--framework-apps requires --framework-diagnostic")
     if args.precompile_framework_code and not (args.framework_apps or args.complete_existing_image):
         parser.error("--precompile-framework-code requires --framework-apps or --complete-existing-image")
+    if args.build_tree is not None:
+        if not args.prebuilt_code:
+            parser.error("--build-tree requires --prebuilt-code")
+        needed = ("system/bin/mediaextractor", "apex/com.android.media.swcodec/bin/mediaswcodec",
+                  "system/etc/vintf/manifest/manifest_media_c2_software.xml")
+        if missing := [path for path in needed if not (args.build_tree / path).is_file()]:
+            parser.error(f"--build-tree has no {missing[0]}")
     if args.smoke_apk is not None:
         if not args.framework_apps:
             parser.error("--smoke-apk requires --framework-apps")
@@ -947,6 +957,10 @@ def main():
                     add_codec_service(adb, guest)
                     add_key_maps(adb, guest)
                     precompile_apex_apps(adb, remote, guest)
+                if args.build_tree is not None:
+                    add_media_helpers(guest, args.build_tree)
+                    add_software_codecs(guest, args.build_tree / "apex/com.android.media.swcodec",
+                                        args.build_tree / "system/etc/vintf/manifest/manifest_media_c2_software.xml")
                 if args.precompile_framework_code:
                     check_reference_files(
                         remote, guest, {active_modules[module] for module in FRAMEWORK_APP_APEXES}

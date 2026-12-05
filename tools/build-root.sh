@@ -1,21 +1,24 @@
 #!/bin/zsh
 # Makes the guest root again from an Android build, on the Mac: the steps that were run by hand over
 # the releases, in their order (results/G0.md has when each came and why).
-#   build-root.sh <emulator serial> <new output directory>
+#   build-root.sh <emulator serial> <new output directory> [<the build's product tree>]
 # The emulator runs the image of the build the root is for (experiments/aosp/build.sh emu, installed as
 # an SDK system image) and has finished booting; adb reaches it as root (adb root). What the steps
 # download (WebView, the app stores, AOSP's test keys) they check against digests in the scripts.
 #
-# Not done here, and so different from a release's root (tools/compare-roots.py lists them):
-# - Android's software codecs and the media helper services: add_software_codecs and add_media_helpers
-#   in tools/prepare-boot-image.py take the unpacked com.android.media.swcodec module and a whole
-#   /system tree from the build (experiments/aosp/fetch.sh), and no option calls them yet.
+# The product tree (experiments/aosp/fetch.sh: system/ and apex/ with the modules unpacked) gives
+# Android's software codecs and the media helper services. Without it the root has neither, and
+# differs from a release's in that (tools/compare-roots.py lists the differences). This option has
+# not been run yet: the Mac had no such tree when it was written.
+#
+# Not done here:
 # - Files of later builds than the emulator image, where the image is older than the release: they
 #   were copied in from the build machine (services.jar and its compiled code, Launcher3, the goldfish
 #   codec service).
 set -euo pipefail
-serial=${1:?usage: build-root.sh <emulator serial> <new output directory>}
+serial=${1:?usage: build-root.sh <emulator serial> <new output directory> [<product tree>]}
 output=${2:A}
+tree=(${3:+--build-tree ${3:A}})
 cd "${0:A:h}/.."
 [[ ! -e $output ]] || { echo "$output exists" >&2; exit 1; }
 mkdir -p "$output"
@@ -28,7 +31,7 @@ python3 tools/prepare-init-root.py "$serial" --readelf "$readelf" --output "$out
     --toolchain "${readelf:h:h}" --output generated/android17r-netbpfload.elf
 # 3. The framework, its apps and the compiled code the image carries.
 python3 tools/prepare-boot-image.py "$serial" --root "$output/init-root" --output "$output/root" \
-    --framework-diagnostic --framework-apps --prebuilt-code --tethering-loader generated/android17r-netbpfload.elf \
+    --framework-diagnostic --framework-apps --prebuilt-code --tethering-loader generated/android17r-netbpfload.elf $tree \
     > "$output/boot-image.log" 2>&1
 # 4. Overlays, the clock widget's home app and the permissions app.
 tools/build-overlays.sh "$output/root"
