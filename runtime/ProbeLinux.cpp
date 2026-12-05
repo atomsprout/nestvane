@@ -7493,12 +7493,18 @@ bool ProbeLinux::switchThread(Machine& machine, std::chrono::steady_clock::time_
     // Looking at every thread's timers costs more than the switch itself once there are hundreds of
     // threads, and a boot switches threads hundreds of thousands of times. Timers are looked at every
     // 200 microseconds, and in between the next thread that can run is taken as it is.
-    if (now - lastTimerScan < microseconds(200)) {
+    // NESTVANE_TIMER_SCAN_US=<microseconds> sets another interval, for measuring (50 to 20000).
+    static const microseconds scanEvery = [] {
+        const char* text = std::getenv("NESTVANE_TIMER_SCAN_US");
+        const long chosen = text ? std::atol(text) : 0;
+        return microseconds(chosen >= 50 && chosen <= 20000 ? chosen : 200);
+    }();
+    if (now - lastTimerScan < scanEvery) {
         if (pickNext()) return true;
         // With eager handoff the threads are on workers and come back within microseconds, each for
         // its system call: the main loop looks out for them here, without going through the timers.
         if (native::eagerWorkers() && native::outstanding()) {
-            const auto until = lastTimerScan + microseconds(200);
+            const auto until = lastTimerScan + scanEvery;
             uint64_t ended = 0;
             while ((now = steady_clock::now()) < until) {
                 if (native::finished(ended)) {
