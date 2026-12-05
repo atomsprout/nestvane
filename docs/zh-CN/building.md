@@ -94,7 +94,7 @@ build.sh emu -- emu_img_zip           # 参考模拟器用的镜像
 
 `llvm-project` 和 `llvm_android` 是上游仓库（`https://github.com/llvm/llvm-project`、`https://android.googlesource.com/toolchain/llvm_android`）在上述版本的检出；`build-runtimes.sh` 自己把 Android 的补丁打到 LLVM 源码上。
 `emu_img_zip` 在产品输出目录里生成 `sdk-repo-linux-system-images.zip`；在 Mac 上解到 Android SDK 的 `system-images/android-37/<名字>/arm64-v8a/` 下，就是第 2 步参考模拟器的镜像。
-[`experiments/aosp/fetch.sh`](../../experiments/aosp/fetch.sh) 把 `/system` 和解开的 APEX 模块复制到 Mac，供第 6 步翻译。
+[`experiments/aosp/fetch.sh`](../../experiments/aosp/fetch.sh) 把 `/system` 和解开的 APEX 模块复制到 Mac，供第 6 步翻译。它不带模块自己的应用（`apex/*/app`、`apex/*/priv-app`）。2.5 起树里 APK 中不压缩存放的库也翻译，所以有这种库的四个模块 APK（Tethering、ExtServices、Bluetooth、MediaProvider）要放在树里原来的位置；2.5 的这四个是用 `adb pull` 从同一次构建的模拟器镜像里取的。
 
 检出源码和安装软件包的命令当时没有存成脚本：上面的清单是从机器上读出来的（已装的软件包、检出的配置、构建自己记录的目标）。
 

@@ -95,7 +95,7 @@ build.sh emu -- emu_img_zip           # the image for the reference emulator
 
 `llvm-project` and `llvm_android` are the upstream repositories (`https://github.com/llvm/llvm-project`, `https://android.googlesource.com/toolchain/llvm_android`) checked out at the revisions above; `build-runtimes.sh` applies Android's patches to the LLVM sources itself.
 `emu_img_zip` writes `sdk-repo-linux-system-images.zip` into the product's output directory; unpacked under the Android SDK's `system-images/android-37/<name>/arm64-v8a/` on the Mac, it is the image of the reference emulator in step 2.
-[`experiments/aosp/fetch.sh`](../experiments/aosp/fetch.sh) copies `/system` and the unpacked APEX modules to the Mac for the translation in step 6.
+[`experiments/aosp/fetch.sh`](../experiments/aosp/fetch.sh) copies `/system` and the unpacked APEX modules to the Mac for the translation in step 6. It leaves the modules' own apps out (`apex/*/app`, `apex/*/priv-app`). Since 2.5 the libraries stored without compression in an APK of the tree are translated too, so the four module APKs that have such libraries (Tethering, ExtServices, Bluetooth, MediaProvider) belong in the tree at their places; for 2.5 they were taken out of the emulator image of the same build with `adb pull`.
 
 The commands that checked the sources out and installed the packages were not saved as a script: the list above was read from the machine (its installed packages, the checkout's configuration, the build's own log of its targets).
 

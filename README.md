@@ -81,7 +81,7 @@ for the app** gives that code the system it expects.
   sent to anyone: Android has no phone number and no radio.
 - **An update notice.** Once a day Nestvane asks GitHub which release is the latest and tells you when there is a newer one.
 - **Video and sound.** H.264 and HEVC video is decoded by the iPhone's own decoders, up to 4K at about 29 frames
-  a second, and the sound comes out of the phone; VP9 and AV1 are decoded in software. NewPipe plays a YouTube stream.
+  a second, and the sound comes out of the phone; VP9 goes to iOS's decoder on iOS 26.2 and later (2.5), AV1 is decoded in software. NewPipe plays a YouTube stream.
 - **Landscape.** Turn the device and Android's apps turn with it; an app that asks for landscape is shown the
   right way up, and the home screen turns too.
 - **The cameras.** Front and back, for pictures and video, at 640×480.
@@ -101,7 +101,7 @@ for the app** gives that code the system it expects.
 
 ## What does not work yet
 
-- **Hardware decoding of VP9 and AV1, and all hardware encoding.** These are still done in software.
+- **Decoding VP9 before iOS 26.2, VP8 and AV1 by the system, and all hardware encoding.** These are still done in software.
 - **Google's own apps and Play services** are not included; this is AOSP. microG stands in for Play services when you
   turn it on, and apps that need them may work through it; few have been tried.
 - **Programs that Termux installs are slow**: none of them is translated, so all of their code is interpreted. A

@@ -95,6 +95,11 @@ for start in $(seq 1 $starts); do
     memory=$(grep -a 'iOS physical footprint bytes' $out/guest-live.txt 2>/dev/null | head -1 | awk '{printf "%.2f", $NF / 1e9}')
     [[ -n "$home" ]] || { echo "start $start: the home screen was not reached within 36 s"; exit 1; }
     echo "start $start: $home ms to the home screen, $memory GB${pages:+, $pages pages read from storage}$note"
+    # A start far slower than the others (20 s on an iPhone 14 now and then) leaves what it logged.
+    if (( home > 15000 )); then
+        cp $out/boot-milestones.txt $out/slow-start-$start-milestones.txt
+        cp $out/guest-live.txt $out/slow-start-$start-live.txt 2>/dev/null || true
+    fi
     if (( start > 1 )); then times+=($home); memories+=($memory); fi
 done
 
