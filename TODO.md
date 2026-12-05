@@ -428,7 +428,7 @@ Termux 挪到 1.28（用户 2026-11-30 定）；为它做的几处通用修复�
 
 - [ ] 链接器“文件 + 偏移”的运行时那一半（辅助向量 0x4e58、0x4e59）和翻译 APK 里的库：2.5，在 Mac 上做
 - [ ] VP9 的解码会话、编解码器清单和 bootconfig：在 Mac 上做，不用再构建
-- [ ] iPhone 14 开机偶尔 20 秒（发布构建 11 次里连着两次，到桌面时内存 1.98 GB 而不是 2.25 GB；之后连启 7 次没有再出现）：再出现时留下 `boot-progress.txt`
+- [ ] iPhone 14 开机偶尔 20 秒（发布构建 11 次里连着两次，到桌面时内存 1.98 GB 而不是 2.25 GB；之后连启 10 次没有再出现）：再出现时留下 `boot-progress.txt`
 - [ ] 原地解释 `.odex` 会崩（iPhone 17 Pro 上的 `devicelockcontroller`，SIGSEGV）：现在靠“预编译的 Java 代码都留着翻译”绕开，原因没查；2.5 翻译应用的 Java 代码前要查
 - [ ] iPad 上长时间运行后马上重新启动应用，有时起不来（`devicectl` 报“找不到进程”）：先确认用户手动结束再打开会不会也这样
 - [ ] iPhone 17 Pro 更新后第一次启动蓝牙进程中止两次（`unable to enable real time scheduling`）：看 `sched_setscheduler` 该不该答应
