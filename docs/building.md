@@ -142,6 +142,8 @@ The exact command line used for the shipped build is not written down in a scrip
 
 [`tools/build-netbpfload.py`](../tools/build-netbpfload.py) builds the loader for Android's network eBPF programs that `--tethering-loader` takes. It fetches sources from the AOSP repository and needs `--serial`, `--toolchain` (an NDK toolchain directory) and `--output`.
 
+[`tools/build-root.sh`](../tools/build-root.sh) `<emulator serial> <output directory> [<product tree>]` runs steps 3 to 5 and the root's part of step 6 in one go, from a running emulator (after `adb root`); [`tools/compare-roots.py`](../tools/compare-roots.py) compares the result with another root file by file (`results/root-regen-compare-2.4.txt` is the comparison with the root of 2.2.1).
+
 ## Step 5: build the overlays and the home-screen app
 
 ```
@@ -179,6 +181,7 @@ usage: build-native-code.py <output directory> <tree>... [--only <substring>]...
 
 It writes `<output>/modules.c`, `<output>/addresses.txt` and, for iOS, the frameworks `<output>/ios/lib/NestvaneCode<n>.framework`.
 The second and later `<tree>` arguments are directories with unpacked APEX modules from the build: the files in them only have to hold the same bytes as the image the guest boots, because modules are matched by content.
+Pass the directory of the modules only (`out/target/product/emu64a16k/apex`, as `experiments/aosp/fetch.sh` brings it): with the whole product tree the files of `/system` are counted a second time and the guest addresses set aside for translations (`0x8000_0000` to `0xFFF0_0000`) run out.
 Translations are kept between runs while the file, its address and the rewriter stay the same. The script's own comment puts a full translation at a quarter of an hour.
 
 `--used <list>` leaves translations out of the frameworks. The list is made of the lines `native module used: <key> <base> <name>` that the runtime prints when run with `NESTVANE_NATIVE_USED=1`. `prepare-ios-native.sh` does not pass this option; the smaller build recorded in `results/G0.md` was made by running `build-native-code.py` with it.

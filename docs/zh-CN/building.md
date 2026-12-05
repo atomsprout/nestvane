@@ -141,6 +141,8 @@ serial
 
 [`tools/build-netbpfload.py`](../../tools/build-netbpfload.py) 构建 Android 网络 eBPF 程序的加载器，供 `--tethering-loader` 使用。它从 AOSP 仓库拉取源码，需要 `--serial`、`--toolchain`（NDK 的工具链目录）和 `--output`。
 
+[`tools/build-root.sh`](../../tools/build-root.sh) `<模拟器序列号> <输出目录> [<产品目录>]` 把第 3 到 5 步和第 6 步里属于根目录的部分一次跑完，要一个正在运行的模拟器（先 `adb root`）；[`tools/compare-roots.py`](../../tools/compare-roots.py) 把结果和另一个根目录逐文件比对（`results/root-regen-compare-2.4.txt` 是和 2.2.1 的根目录比的结果）。
+
 ## 第 5 步：构建覆盖包和桌面应用
 
 ```
@@ -173,6 +175,7 @@ usage: build-native-code.py <output directory> <tree>... [--only <substring>]...
 
 它写出 `<output>/modules.c`、`<output>/addresses.txt`，在 iOS 目标下还有 framework `<output>/ios/lib/NestvaneCode<n>.framework`。
 第二个及以后的 `<tree>` 参数是构建产物里解开的 APEX 模块目录：其中的文件只需与客体启动所用镜像里的字节相同，因为模块按内容匹配。
+只传模块那一层目录（`out/target/product/emu64a16k/apex`，`experiments/aosp/fetch.sh` 取回来的那份）：把整棵产品目录传进去，`/system` 里的文件会再算一遍，留给翻译的客体地址（`0x8000_0000` 到 `0xFFF0_0000`）不够放。
 只要文件、它的地址和改写器都没变，翻译就在多次运行之间保留。脚本自己的注释说，全部翻译一遍要一刻钟。
 
 `--used <清单>` 让一部分翻译不进 framework。清单由运行时在 `NESTVANE_NATIVE_USED=1` 下打印的 `native module used: <key> <base> <name>` 行组成。`prepare-ios-native.sh` 不传这个选项；`results/G0.md` 里记录的那个更小的构建，是带着它直接运行 `build-native-code.py` 得到的。
