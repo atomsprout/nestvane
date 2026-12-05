@@ -35,9 +35,15 @@ print(json.dumps(settings))' "$taps" "$more")
 xcrun devicectl device copy to --device $device --domain-type appDataContainer --domain-identifier $bundle \
     --source /dev/null --destination Documents/Android/nestvane-test/fg.txt >/dev/null 2>&1
 # $NESTVANE_REGRESS_ARGS: arguments for the app, such as "-TabletLayout NO".
-xcrun devicectl device process launch --device $device --terminate-existing --environment-variables "$environment" \
-    -- $bundle ${=NESTVANE_REGRESS_ARGS:-} > $out/launch.log 2>&1 ||
-    { grep -q "could not be determined" $out/launch.log || { echo "launch failed (is the device unlocked?)"; exit 1; }; }
+# devicectl now and then says it could not determine the process identifier, and then the app is not
+# running (an iPad Air, 2026-12-05, each time the app had just been ended after a long session):
+# the start is made again.
+for try in 1 2 3; do
+    xcrun devicectl device process launch --device $device --terminate-existing --environment-variables "$environment" \
+        -- $bundle ${=NESTVANE_REGRESS_ARGS:-} > $out/launch.log 2>&1 && break
+    grep -q "could not be determined" $out/launch.log && [[ $try -lt 3 ]] && { sleep 5; continue; }
+    echo "launch failed (is the device unlocked?): see $out/launch.log"; exit 1
+done
 sleep 420
 for file in boot-progress.txt boot-milestones.txt guest-live.txt Android/nestvane-test/fg.txt; do
     xcrun devicectl device copy from --device $device --domain-type appDataContainer --domain-identifier $bundle \
