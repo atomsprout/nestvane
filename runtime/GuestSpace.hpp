@@ -158,6 +158,12 @@ public:
         std::vector<uint64_t> addresses;                   // where each of them is to be loaded next
         std::vector<uint64_t> used;                        // every address given out so far
         std::vector<uint64_t> boundaries;                  // where each file's writable part begins once loaded (compatBoundary)
+        // The second list (2.5): libraries stored uncompressed in an APK, by device, inode and the
+        // offset of the library in the APK. 32 bytes a record.
+        static constexpr uint64_t partCapacity = 256;
+        uint64_t partTable = 0;
+        uint64_t partCount = 0;
+        std::vector<std::pair<uint64_t, uint64_t>> archives;  // the APKs whose libraries are in it
     } prelink;
 
     // Changes whenever host memory behind a backed chunk moves or goes, and differs between spaces.

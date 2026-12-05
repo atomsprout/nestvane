@@ -106,6 +106,43 @@ def translate(job):
     return symbol, result.stdout.splitlines()[0]
 
 
+def stored_libraries(apk, directory):
+    """The ELF files stored uncompressed in an APK, each written to `directory` as the runtime sees
+    it: from its place in the APK to the end of its section headers (native::mappedCode)."""
+    import zipfile
+    try:
+        archive = zipfile.ZipFile(apk)
+    except (zipfile.BadZipFile, OSError):
+        return []
+    found = []
+    with open(apk, "rb") as file:
+        for entry in archive.infolist():
+            if entry.compress_type != zipfile.ZIP_STORED or not entry.filename.endswith(".so"):
+                continue
+            file.seek(entry.header_offset)
+            header = file.read(30)
+            name_length, extra_length = struct.unpack_from("<HH", header, 26)
+            file.seek(entry.header_offset + 30 + name_length + extra_length)
+            data = file.read(entry.file_size)
+            if len(data) < 64 or data[:4] != b"\x7fELF":
+                continue
+            sections, = struct.unpack_from("<Q", data, 40)
+            entry_size, count = struct.unpack_from("<HH", data, 58)
+            length = sections + entry_size * count
+            if length > len(data):
+                continue
+            os.makedirs(directory, exist_ok=True)
+            digest = 0xCBF29CE484222325
+            for byte in data[:KEY_BYTES]:
+                digest = ((digest ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+            library = os.path.join(directory, "%016x-%d-%s" % (digest, length, os.path.basename(entry.filename)))
+            if not os.path.exists(library) or os.path.getsize(library) != length:
+                with open(library, "wb") as output:
+                    output.write(data[:length])
+            found.append((entry.filename, library))
+    return found
+
+
 def main():
     arguments = [argument for index, argument in enumerate(sys.argv[1:], 1)
                  if not argument.startswith("--") and sys.argv[index - 1] not in ("--only", "--used", "--extra")]
@@ -132,18 +169,30 @@ def main():
     # Files with the same bytes under several paths each get a translation, at an address of their own:
     # one process may load several of them, such as the system's and the vendor's copy of a library.
     files, copies = {}, {}
+    extra_keys = {content_key(path) for path, _ in extras}
+    stored = os.path.join(out, "apk-libraries")
     for tree in trees:
         for directory, _, names in os.walk(tree):
             for name in names:
                 path = os.path.join(directory, name)
                 if os.path.islink(path) or (only and not any(part in path for part in only)):
                     continue
-                size = load_size(path)
-                if size is None:
-                    continue
-                key = content_key(path)
-                copy = copies[key] = copies.get(key, -1) + 1
-                files[(key, copy)] = (path, size, path[len(tree):])
+                # A library stored uncompressed in an APK is loaded straight out of it. It is written
+                # out as a file of its own to be translated; the runtime finds the same bytes in the
+                # APK and tells the linker the address by the APK and the offset (2.5).
+                candidates = [(path, path[len(tree):])]
+                if name.endswith(".apk"):
+                    candidates = [(library, path[len(tree):] + "!/" + entry)
+                                  for entry, library in stored_libraries(path, stored)]
+                for path, guest in candidates:
+                    size = load_size(path)
+                    if size is None:
+                        continue
+                    key = content_key(path)
+                    if key in extra_keys and guest != path[len(tree):]:
+                        continue  # WebView's library, which --extra translates for its own address
+                    copy = copies[key] = copies.get(key, -1) + 1
+                    files[(key, copy)] = (path, size, guest)
     # One process can load a file twice. An app's class loader namespace loads its own instance of
     # every platform library that is not public, and the system server loads the compiled code of its
     # class path again after the zygote has. Those files, and libraries whose bytes exist under several

@@ -1564,6 +1564,47 @@ static uint64_t compatBoundary(std::span<const uint8_t> file) {
     return (relroStart + relroSize + 0xfff) & ~uint64_t{0xfff};
 }
 
+// The ELF files stored uncompressed in a ZIP archive whose names end in ".so": where each begins in
+// the archive and how long it is, to the end of its section headers (as native::mappedCode takes it).
+// An archive is read once: the loader and the mounted images keep a file's bytes in place.
+static const std::vector<std::pair<uint64_t, uint64_t>>& storedLibraries(std::span<const uint8_t> archive) {
+    static std::unordered_map<const uint8_t*, std::pair<size_t, std::vector<std::pair<uint64_t, uint64_t>>>> known;
+    auto& entry = known[archive.data()];
+    if (entry.first == archive.size()) return entry.second;
+    entry = {archive.size(), {}};
+    const auto u16 = [&](uint64_t at) { uint16_t value; std::memcpy(&value, archive.data() + at, 2); return uint64_t{value}; };
+    const auto u32 = [&](uint64_t at) { uint32_t value; std::memcpy(&value, archive.data() + at, 4); return uint64_t{value}; };
+    if (archive.size() < 22) return entry.second;
+    // The end record is the last thing in the file, but for a comment of up to 64 KiB.
+    uint64_t end = archive.size() - 22;
+    const uint64_t lowest = archive.size() > 22 + 65535 ? archive.size() - 22 - 65535 : 0;
+    while (u32(end) != 0x06054b50) {
+        if (end == lowest) return entry.second;
+        --end;
+    }
+    const uint64_t count = u16(end + 10), directorySize = u32(end + 12);
+    uint64_t at = u32(end + 16);
+    if (at > archive.size() || directorySize > archive.size() - at) return entry.second;
+    const uint64_t directoryEnd = at + directorySize;
+    for (uint64_t index = 0; index < count && at + 46 <= directoryEnd && u32(at) == 0x02014b50; ++index) {
+        const uint64_t method = u16(at + 10), stored = u32(at + 24), nameLength = u16(at + 28), local = u32(at + 42);
+        const uint64_t next = at + 46 + nameLength + u16(at + 30) + u16(at + 32);
+        if (next > directoryEnd) break;
+        const std::string_view name(reinterpret_cast<const char*>(archive.data()) + at + 46, nameLength);
+        at = next;
+        if (method != 0 || !name.ends_with(".so") || local > archive.size() || archive.size() - local < 30 || u32(local) != 0x04034b50) continue;
+        const uint64_t data = local + 30 + u16(local + 26) + u16(local + 28);
+        if (data > archive.size() || stored > archive.size() - data || stored < 64 ||
+            std::memcmp(archive.data() + data, "\x7f" "ELF", 4) != 0) continue;
+        uint64_t sections;
+        std::memcpy(&sections, archive.data() + data + 40, 8);
+        const uint64_t size = sections + u16(data + 58) * u16(data + 60);
+        if (sections > stored || size > stored) continue;
+        entry.second.push_back({data, size});
+    }
+    return entry.second;
+}
+
 void ProbeLinux::notePrelink(Machine& machine, const Descriptor& fd, uint64_t status) {
     if (fd.node != Node::regular && !(fd.node == Node::temporary && fd.temporary)) return;
     std::array<uint64_t, 3> record{};
@@ -1577,6 +1618,30 @@ void ProbeLinux::notePrelink(Machine& machine, const Descriptor& fd, uint64_t st
     const auto head = fd.ext4File ? fd.ext4File->head(4) : fd.temporary ? whole.first(std::min<size_t>(4, whole.size()))
                                                                         : fd.bytes.first(std::min<size_t>(4, fd.bytes.size()));
     const bool elf = head.size() == 4 && !std::memcmp(head.data(), "\x7f" "ELF", 4);
+    if (!elf && prelink.partTable && fd.path.ends_with(".apk") && head.size() == 4 && !std::memcmp(head.data(), "PK\x03\x04", 4) &&
+        std::find(prelink.archives.begin(), prelink.archives.end(), identity) == prelink.archives.end()) {
+        // An APK: the libraries stored in it uncompressed are loaded straight out of it, and the linker
+        // asks by the APK and the library's offset in it (entries 0x4e58 and 0x4e59, see patch.py).
+        prelink.archives.push_back(identity);
+        const auto archive = translatableBytes(fd);
+        for (const auto& [offset, size] : storedLibraries(archive)) {
+            const auto library = archive.subspan(offset, size);
+            const native::Module* module = nullptr;
+            for (unsigned copy = 0; (module = native::moduleFor(library, copy)); ++copy)
+                if (std::find(prelink.used.begin(), prelink.used.end(), module->base) == prelink.used.end() &&
+                    (!fd.temporary || native::isExtra(*module))) break;
+            if (!module || prelink.partCount >= GuestSpace::Prelink::partCapacity) continue;
+            const std::array<uint64_t, 4> part{record[0], record[1], offset, module->base & ~(pageSize - 1)};
+            if (!machine.write(prelink.partTable + prelink.partCount * 32, {reinterpret_cast<const uint8_t*>(part.data()), 32})) break;
+            ++prelink.partCount;
+            prelink.used.push_back(module->base);
+            if (static const bool report = std::getenv("NESTVANE_NATIVE_TRACE"); report)
+                std::fprintf(stderr, "[native] prelink %s offset 0x%llx (%s) at 0x%llx in pid %llu\n", fd.path.c_str(),
+                             static_cast<unsigned long long>(offset), module->name, static_cast<unsigned long long>(module->base),
+                             static_cast<unsigned long long>(processId()));
+        }
+        return;
+    }
     const auto contents = elf ? translatableBytes(fd) : std::span<const uint8_t>{};
     const auto* first = elf ? translationFor(fd, contents) : nullptr;
     if (static const char* traced = std::getenv("NESTVANE_NATIVE_TRACE"); traced && elf && fd.path.find(traced) != std::string::npos)
@@ -6780,7 +6845,16 @@ uint64_t ProbeLinux::map(Machine& machine) {
     if (!anon && (x[2] & 4) && machine.space && native::enabled()) {
         // Code of a translated file, mapped where it was translated for, runs natively from now on.
         const auto& fd = descriptors().find(uint32_t(x[4]))->second;
-        if (const auto* module = native::mappedCode(translatableBytes(fd), start, x[5]);
+        const auto mapped = [&]() -> const native::Module* {
+            const auto whole = translatableBytes(fd);
+            if (const auto* module = native::mappedCode(whole, start, x[5])) return module;
+            // A segment of a library that is stored in an APK: the offset is in the APK.
+            if (whole.size() < 4 || std::memcmp(whole.data(), "PK\x03\x04", 4) != 0 || !fd.path.ends_with(".apk")) return nullptr;
+            for (const auto& [offset, size] : storedLibraries(whole))
+                if (x[5] >= offset && x[5] - offset < size) return native::mappedCode(whole.subspan(offset, size), start, x[5] - offset);
+            return nullptr;
+        };
+        if (const auto* module = mapped();
             module && (!fd.temporary || native::isExtra(*module)) && native::activate(*module)) {
             machine.space->addCode(module->info[0], module->info[1]);
             // Linker namespaces can load one file more than once. The next load of this file goes to

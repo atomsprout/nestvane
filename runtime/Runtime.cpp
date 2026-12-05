@@ -338,11 +338,15 @@ void setupStack(Machine& machine, const Startup& startup) {
     uint64_t randomPointer = pushData(machine, platformPointer, random);
     // Room for the records that tell the dynamic linker where translated files belong. The kernel
     // layer adds a file's record when the process first looks at the file.
-    uint64_t prelink = 0;
+    uint64_t prelink = 0, parts = 0;
     if (machine.space && native::enabled()) {
         const std::vector<uint8_t> empty(GuestSpace::Prelink::capacity * 24);
         prelink = pushData(machine, randomPointer & ~uint64_t{15}, empty);
-        machine.space->prelink = {prelink, {}, {}, {}, {}, {}};
+        const std::vector<uint8_t> noParts(GuestSpace::Prelink::partCapacity * 32);
+        parts = pushData(machine, prelink & ~uint64_t{15}, noParts);
+        machine.space->prelink = {};
+        machine.space->prelink.table = prelink;
+        machine.space->prelink.partTable = parts;
     }
 
     // Linux/AArch64 auxiliary vector key-value pairs.
@@ -363,9 +367,10 @@ void setupStack(Machine& machine, const Startup& startup) {
         23, 0, 25, randomPointer, 31, name,
     });
     if (prelink) initial.insert(initial.end(), {0x4e56, prelink, 0x4e57, GuestSpace::Prelink::capacity});
+    if (parts) initial.insert(initial.end(), {0x4e58, parts, 0x4e59, GuestSpace::Prelink::partCapacity});
     initial.insert(initial.end(), {0, 0});
     if (initial.size() % 2) initial.push_back(0);
-    machine.cpu.sp = pushData(machine, (prelink ? prelink : randomPointer) & ~uint64_t{15},
+    machine.cpu.sp = pushData(machine, (parts ? parts : prelink ? prelink : randomPointer) & ~uint64_t{15},
                               bytes(initial.data(), initial.size() * sizeof(initial.front())));
 }
 
