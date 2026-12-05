@@ -527,6 +527,9 @@ ProbeLinux::ProbeLinux(uint64_t pid, uint64_t uid, uint64_t memoryLimit)
     // With native execution, what is interpreted is an app's own library in a process whose other
     // threads are native: a turn of a few thousand instructions would be spent on switching.
     if (native::enabled()) sliceLength = 32768;
+    // NESTVANE_SLICE=<instructions>: another length of a turn, for measuring (1024 to 16 million).
+    if (const char* length = std::getenv("NESTVANE_SLICE"); length && std::atoll(length) >= 1024 && std::atoll(length) <= (1 << 24))
+        sliceLength = uint64_t(std::atoll(length));
     // NESTVANE_NATIVE_WORKERS=<n> sets how many host threads run native code beside this one; 0 for none.
     if (const char* count = std::getenv("NESTVANE_NATIVE_WORKERS"); !count || std::atoi(count) > 0)
         native::startWorkers(count ? unsigned(std::atoi(count)) : 3);

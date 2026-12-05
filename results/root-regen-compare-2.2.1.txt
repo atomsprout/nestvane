@@ -1,0 +1,59 @@
+1695 files and links in generated/root-regen/boot, 1807 in generated/native-app/android17-init-root, 1633 the same
+
+only in generated/root-regen/boot: 12
+  system/framework: 12
+    system/framework/oat/arm64/apex@com.android.adservices@app@SdkSandbox@CP2A.260605.016@SdkSandbox.apk@classes.odex
+    system/framework/oat/arm64/apex@com.android.adservices@priv-app@AdServicesApk@CP2A.260605.016@AdServicesApk.apk@classes.odex
+    system/framework/oat/arm64/apex@com.android.bt@app@Bluetooth@CP2A.260605.016@Bluetooth.apk@classes.odex
+    system/framework/oat/arm64/apex@com.android.healthfitness@app@HealthConnectBackupRestore@CP2A.260605.016@HealthConnectBackupRestore.apk@classes.odex
+
+only in generated/native-app/android17-init-root: 124
+  system/nestvane-swcodec: 109
+    system/nestvane-swcodec/bin/mediaswcodec
+    system/nestvane-swcodec/etc/aconfig_flags.pb
+    system/nestvane-swcodec/etc/flag.info
+    system/nestvane-swcodec/etc/flag.map
+  system/etc: 8
+    system/etc/init/nestvane-swcodec.rc
+    system/etc/seccomp_policy/code_coverage.arm.policy
+    system/etc/seccomp_policy/code_coverage.arm64.policy
+    system/etc/seccomp_policy/crash_dump.arm.policy
+  system/lib64: 5
+    system/lib64/android.media.codec-aconfig-cc.so
+    system/lib64/libavservices_minijail.so
+    system/lib64/libmediaextractorservice.so
+    system/lib64/libmediametricsservice.so
+  system/bin: 2
+    system/bin/mediaextractor
+    system/bin/mediametrics
+
+different: 50
+  system/framework: 37
+    system/framework/nestvane-clean.jar
+    system/framework/nestvane-labels.jar
+    system/framework/nestvane-rotation.jar
+    system/framework/nestvane-sms.jar
+  system_ext/priv-app: 3
+    system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk
+    system_ext/priv-app/Launcher3QuickStep/oat/arm64/Launcher3QuickStep.odex
+    system_ext/priv-app/Launcher3QuickStep/oat/arm64/Launcher3QuickStep.vdex
+  nestvane-metadata/selinux-fscreate-access.txt: 1
+    nestvane-metadata/selinux-fscreate-access.txt
+  nestvane-metadata/selinux-hwservice-access.txt: 1
+    nestvane-metadata/selinux-hwservice-access.txt
+  nestvane-metadata/selinux-keystore-access.txt: 1
+    nestvane-metadata/selinux-keystore-access.txt
+  nestvane-metadata/selinux-keystore-key-access.txt: 1
+    nestvane-metadata/selinux-keystore-key-access.txt
+  nestvane-metadata/selinux-process-transition.txt: 1
+    nestvane-metadata/selinux-process-transition.txt
+  nestvane-metadata/selinux-property-access.txt: 1
+    nestvane-metadata/selinux-property-access.txt
+  nestvane-metadata/selinux-service-access.txt: 1
+    nestvane-metadata/selinux-service-access.txt
+  system/app: 1
+    system/app/NestvaneViewer/NestvaneViewer.apk
+  system/build.prop: 1
+    system/build.prop
+  vendor/bin: 1
+    vendor/bin/hw/android.hardware.media.c2-service-goldfish
