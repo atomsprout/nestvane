@@ -2248,7 +2248,9 @@ static bool ApkContent(NSData* data) {
             // (see results/G0.md). On 2026-11-29 an iPad Air with 1.25 drew them; the home screen's search
             // box lies over the dock's icons there, so it stays off by default.
             if (!getenv("NESTVANE_DISPLAY_DENSITY") && std::min(displaySize.width, displaySize.height) > defaultGuestWidth) {
-                const double shortSide = [NSUserDefaults.standardUserDefaults boolForKey:TabletLayoutKey] ? 800.0 : 590.0;
+                const bool tablet = [NSUserDefaults.standardUserDefaults boolForKey:TabletLayoutKey];
+                const double shortSide = tablet ? 800.0 : 590.0;
+                if (tablet) setenv("NESTVANE_TABLET_LAYOUT", "1", 0);
                 const int density = int(std::lround(160.0 * std::min(displaySize.width, displaySize.height) / shortSide));
                 setenv("NESTVANE_DISPLAY_DENSITY", @(density).stringValue.UTF8String, 1);
             }

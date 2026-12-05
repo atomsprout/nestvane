@@ -40,7 +40,9 @@ NESTVANE_PAGE_SIZE=16384 tools/prepare-property-reader.sh "$output/root"
 # 6. Android System WebView.
 tools/add-webview.sh "$output/root"
 # 7. Compiled code of apps in modules for hardware the guest does not have: a release leaves it out.
+# Not their service jars' (@javalib@): the system server loads every one of those, and without its
+# compiled code it stopped while starting (2026-12-05).
 for module in adservices bt healthfitness nfcservices ondevicepersonalization rkpd webapp wifi; do
-    find "$output/root/system/framework/oat/arm64" -name "apex@com.android.$module@*.odex" -delete
+    find "$output/root/system/framework/oat/arm64" -name "apex@com.android.$module@*.odex" ! -name "*@javalib@*" -delete
 done
 du -sh "$output/root"

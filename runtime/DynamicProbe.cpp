@@ -1471,6 +1471,13 @@ on load_persist_props_action
 on early-init && property:ro.boot.nestvane.density=*
     setprop qemu.sf.lcd_density ${ro.boot.nestvane.density}
 
+# With the tablet layout (NESTVANE_TABLET_LAYOUT) apps may show two panes side by side: the window
+# manager's extensions are what Settings and other apps ask for it, and Settings has a switch of its
+# own. Both are saved properties, so they are set either way, after the saved ones are loaded.
+on load_persist_props_action
+    setprop persist.wm.extensions.enabled ${ro.boot.nestvane.tablet}
+    setprop persist.settings.large_screen_opt.enabled ${ro.boot.nestvane.tablet}
+
 service nestvane-trim /system/bin/sh /system/etc/nestvane/trim.sh
     user root
     group root
@@ -1663,6 +1670,11 @@ service nestvane-trim /system/bin/sh /system/etc/nestvane/trim.sh
             if (const int density = std::atoi(std::getenv("NESTVANE_DISPLAY_DENSITY") ? std::getenv("NESTVANE_DISPLAY_DENSITY") : ""); density >= 120 && density <= 640) {
                 if (!configuration.empty() && configuration.back() != '\n') configuration += '\n';
                 configuration += "androidboot.nestvane.density = \"" + std::to_string(density) + "\"\n";
+            }
+            {
+                const char* tablet = std::getenv("NESTVANE_TABLET_LAYOUT");
+                if (!configuration.empty() && configuration.back() != '\n') configuration += '\n';
+                configuration += std::string("androidboot.nestvane.tablet = \"") + (tablet && *tablet == '1' ? "true" : "false") + "\"\n";
             }
             // The codec service makes its H.264 and HEVC decoders when the host has decoders for them.
             if (ProbeLinux::hasVideoDecoders()) {
