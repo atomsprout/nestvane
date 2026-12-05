@@ -5870,8 +5870,38 @@ bool ProbeLinux::fileCall(Machine& machine) {
                 // that zygote forks does with what it inherited: the pipe or socket is still open.
                 const bool shared = fd.offset && fd.offset.use_count() > 1;
                 const bool quiet = !locks && (fd.pathOnly() || shared || !watched);
+                // Of those, some change nothing for anyone but a peer. An eventfd, a timer, an inotify
+                // or signal descriptor or an epoll has no other end: as in Linux, a thread waiting on it
+                // waits on, and an epoll that watched it just no longer does. A connected Unix socket
+                // has one: its peer sees the hang-up, so who waits for the peer is woken.
+                // NESTVANE_CLOSE_WAKE_ALL=1 wakes every waiting thread for all of them, as before 2.3:
+                // closes were the largest wake-up of everyone left (2,413 in 75 s, 44 threads each).
+                static const bool wakeAll = std::getenv("NESTVANE_CLOSE_WAKE_ALL");
+                // A socket whose peer is gone already, or that never had one and is not listening (a
+                // datagram socket, one that was never connected), has nobody waiting for its end either:
+                // most of the closes that still woke everyone were these (1,208 of 1,774 in 75 s).
+                const std::shared_ptr<SocketState> anyPeer = fd.socket ? fd.socket->peer.lock() : nullptr;
+                const bool lonelySocket = fd.socket && !fd.pipe && !fd.binder && !anyPeer && !fd.socket->listening &&
+                    fd.socket->pending.empty();
+                const bool alone = lonelySocket || (!fd.socket && !fd.pipe && !fd.binder &&
+                    (fd.node == Node::poller || fd.node == Node::event || fd.node == Node::inotify ||
+                     fd.node == Node::signal || fd.node == Node::timer));
+                const std::shared_ptr<SocketState> peer = fd.socket && fd.socket->family == 1 && !fd.socket->listening &&
+                    !fd.pipe && !fd.binder ? anyPeer : nullptr;
+                const auto kind = size_t(fd.node) % closeWakes.size();
+                const bool wasSocket = bool(fd.socket);
                 descriptors().erase(descriptor);
-                if (!quiet) wakePollers();
+                if (quiet) {
+                } else if (wakeAll || locks) {
+                    ++closeWakesLocked;
+                    wakePollers();
+                } else if (peer) {
+                    wakePollers(nullptr, false, peer.get());
+                } else if (!alone) {
+                    ++closeWakes[kind];
+                    closeWakesSocket += wasSocket;
+                    wakePollers();
+                }
             }
             x[0] = 0;
             break;
@@ -9948,6 +9978,10 @@ std::string ProbeLinux::wakeCallersReport() const {
     for (size_t index = 0; index < std::min<size_t>(order.size(), 14); ++index)
         out << " 0x" << order[index]->address - base << std::dec << ":" << order[index]->calls << "/" << order[index]->woken << "/"
             << order[index]->plain << std::hex;
+    out << std::dec << "\n  closes that woke everyone, by kind of descriptor:";
+    for (size_t kind = 0; kind < closeWakes.size(); ++kind)
+        if (closeWakes[kind]) out << ' ' << kind << ':' << closeWakes[kind];
+    out << " (" << closeWakesSocket << " sockets), for a lock or by request " << closeWakesLocked;
     out << std::dec << "\n  woken by an eventfd or timer outside epoll, by call:";
     for (size_t call = 0; call < wakeByCall.size(); ++call)
         if (wakeByCall[call] > 1000) out << ' ' << call << ':' << wakeByCall[call];

@@ -1407,6 +1407,9 @@ private:
     std::vector<const void*> pollSources; // of the ppoll being answered
     std::array<WakeCaller, 256> wakeCallers{};
     std::array<uint64_t, 512> wakeByCall{}; // threads woken by an eventfd or timer that are not in epoll, by their call
+    // Closes that woke every waiting thread, by the kind of descriptor (Node), and with a lock or without a peer.
+    std::array<uint64_t, 64> closeWakes{};
+    uint64_t closeWakesLocked = 0, closeWakesSocket = 0;
     std::map<uint64_t, Thread> threads;
     std::map<uint64_t, Process*> processes; // The live threads own each process.
     std::map<std::string, uint64_t, std::less<>> propertyPollers;

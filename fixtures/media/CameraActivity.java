@@ -39,16 +39,23 @@ import java.util.concurrent.TimeUnit;
  * "what": "list" names every camera with the way it faces; "photo" takes a JPEG with the camera
  * given by the extra "facing" ("back", the default, or "front") and saves it into DCIM/Camera of the
  * media library; "video" records five seconds from that camera, with sound, into Movies the way a
- * camera app does (a pending item, then published), and reads back its length and frames.
+ * camera app does (a pending item, then published), and reads back its length and frames. The extra
+ * "size" ("1920x1080", say) is the size of the picture or of the video; without it 640x480.
  */
 public final class CameraActivity extends Activity {
     private static final String TAG = "NestvaneMedia";
+    private int width = 640, height = 480;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         final String what = getIntent().getStringExtra("what");
         final String facing = getIntent().getStringExtra("facing");
+        final String size = getIntent().getStringExtra("size");
+        if (size != null && size.matches("[0-9]+x[0-9]+")) {
+            width = Integer.parseInt(size.substring(0, size.indexOf('x')));
+            height = Integer.parseInt(size.substring(size.indexOf('x') + 1));
+        }
         new Thread(() -> {
             try {
                 if ("list".equals(what)) list();
@@ -128,7 +135,7 @@ public final class CameraActivity extends Activity {
         String id = find(front);
         long began = System.nanoTime();
         ImageReader preview = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 4);
-        ImageReader still = ImageReader.newInstance(640, 480, ImageFormat.JPEG, 2);
+        ImageReader still = ImageReader.newInstance(width, height, ImageFormat.JPEG, 2);
         HandlerThread readers = new HandlerThread("camera-readers");
         readers.start();
         Handler handler = new Handler(readers.getLooper());
@@ -211,7 +218,7 @@ public final class CameraActivity extends Activity {
         recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
         recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
         recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
-        recorder.setVideoSize(640, 480);
+        recorder.setVideoSize(width, height);
         recorder.setVideoFrameRate(30);
         recorder.setVideoEncodingBitRate(2_000_000);
         recorder.setOrientationHint(front ? 270 : 90);
