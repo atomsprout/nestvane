@@ -139,6 +139,9 @@ struct ProbeLinux {
     std::chrono::steady_clock::time_point lastTimerScan{};
     std::chrono::steady_clock::duration idleTime{};
     uint64_t idleWaits = 0, threadSwitches = 0;
+    // The scans of every thread's timers and signals (schedule): how many, and the time they took.
+    uint64_t timerScans = 0;
+    std::chrono::steady_clock::duration timerScanTime{};
     // Hands the current thread's native code to a worker if it has shown to compute for long. The
     // scheduler goes on with other threads and the thread has its next turn when the run has ended.
     bool offloadNative(Machine& machine);
@@ -789,7 +792,7 @@ private:
     std::shared_ptr<GuestCameraSource> camera;
     std::shared_ptr<GuestApkInbox> apkInbox;
     std::span<const uint8_t> tetheringLoader;
-    bool writeCameraFrame(uint64_t offset, GuestCameraSource::Format format);
+    bool writeCameraFrame(uint64_t offset, GuestCameraSource::Format format, GuestCameraSource::Size size);
     std::shared_ptr<GuestTouch> guestTouch;
     std::weak_ptr<GuestTouch::Reader> guestTouchReader;
     uint64_t touchIoctl(Machine& machine, const Descriptor& fd);
@@ -1139,6 +1142,8 @@ private:
     static bool binderAvailableForProcessWork(const BinderConnection& connection, uint64_t tid);
     bool binderReadable(const BinderConnection& connection, uint64_t pid, uint64_t tid) const;
     bool binderCallLostPeer(const BinderConnection& connection, uint64_t tid) const;
+    // Work for this very thread: a reply or a command directed at it, or the news that its callee is gone.
+    bool binderHasOwnWork(const BinderConnection& connection, uint64_t tid) const;
     bool freeBinderBuffer(BinderConnection& connection, uint64_t address, bool delivered);
     uint64_t storeBinderBuffer(BinderConnection& target, std::span<const uint8_t> data,
                               std::span<const uint8_t> offsets, std::span<const uint8_t> extra,
@@ -1396,6 +1401,8 @@ private:
     std::map<uint64_t, ChildExit> childExits;
     WaitIndex waitIndex; // before the threads: they leave it as they go
     std::vector<Thread*> pollersToWake;
+    // The connections whose queue of work for any thread has had a thread woken, in one wakePollers.
+    std::vector<const BinderConnection*> binderHandedTo;
     struct WakeCaller { uintptr_t address = 0; uint64_t calls = 0, woken = 0, plain = 0; };
     std::vector<const void*> pollSources; // of the ppoll being answered
     std::array<WakeCaller, 256> wakeCallers{};

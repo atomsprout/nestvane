@@ -3341,13 +3341,13 @@ uint64_t ProbeLinux::readGraphics(Machine& machine, GraphicsPipeState& pipe, uin
     return count;
 }
 
-bool ProbeLinux::writeCameraFrame(uint64_t offset, GuestCameraSource::Format format) {
-    const auto bytes = GuestCameraSource::frameBytes(format);
+bool ProbeLinux::writeCameraFrame(uint64_t offset, GuestCameraSource::Format format, GuestCameraSource::Size size) {
+    const auto bytes = GuestCameraSource::frameBytes(format, size);
     for (const auto& [_, descriptor] : descriptors()) {
         if (!descriptor.graphicsAddress) continue;
         const auto region = descriptor.graphicsAddress->mapping(offset, bytes);
         if (!region || region->released) continue;
-        return camera->copyFrame(format, std::span(region->storage.pages).subspan(offset - region->offset, bytes));
+        return camera->copyFrame(format, size, std::span(region->storage.pages).subspan(offset - region->offset, bytes));
     }
     return false;
 }
@@ -3376,7 +3376,7 @@ uint64_t ProbeLinux::writeGraphics(const Machine& machine, GraphicsPipeState& pi
             if (camera && current->process->context == cameraHalContext && cameraService) {
                 pipe.serviceContext = cameraHalContext;
                 pipe.backend = std::make_unique<GuestCameraPipe>(camera, cameraService->first, cameraService->second,
-                    [this](auto offset, auto format) { return writeCameraFrame(offset, format); });
+                    [this](auto offset, auto format, auto size) { return writeCameraFrame(offset, format, size); });
             } else if (name == GuestSensorsPipe::service && current->process->context == sensorsHalContext) {
                 pipe.serviceContext = sensorsHalContext;
                 pipe.backend = std::make_unique<GuestSensorsPipe>();
@@ -7333,6 +7333,11 @@ bool ProbeLinux::switchThread(Machine& machine, std::chrono::steady_clock::time_
     refreshHold();
     const auto held = [&](const Thread& thread) { return holdApps && heldApp(thread); };
     const auto updateTimers = [&]() {
+        const struct ScanTimed {
+            ProbeLinux& linux;
+            steady_clock::time_point began = steady_clock::now();
+            ~ScanTimed() { ++linux.timerScans; linux.timerScanTime += steady_clock::now() - began; }
+        } timed{*this};
         refreshHold();
         nextDeadline = refreshTimers(now);
         fireAlarms(now, nextDeadline);
@@ -9836,11 +9841,17 @@ void ProbeLinux::wakePollers(const EventState* changedEvent, bool binderOnly, co
     pollersToWake.clear();
     // NESTVANE_WAKE_REPORT=1: who wakes how many, by the caller's address (for atos), in the report.
     static const bool wakeReport = std::getenv("NESTVANE_WAKE_REPORT");
-    // NESTVANE_WAKE_NAMED=1: a wake-up that names what changed passes by the threads that have named
-    // other things they wait for. Off unless asked for: with it system_suspend aborted (Scudo, invalid
-    // chunk state when deallocating) in 3 of 10 runs of the app regression on an iPad Air, and in none of
-    // 5 without; why is not known (results/G0.md, 2026-12-03).
-    static const bool wakeAll = !std::getenv("NESTVANE_WAKE_NAMED");
+    // A wake-up that names what changed passes by the threads that have named other things they wait
+    // for. NESTVANE_WAKE_ALL=1 wakes them all again, as before 2.3. With an earlier build system_suspend
+    // aborted (Scudo, invalid chunk state when deallocating) in 3 of 10 runs of the app regression on an
+    // iPad Air with this, and in none of 10 on the build of 2.2; why is not known (results/G0.md, 2026-12-03).
+    static const bool wakeAll = std::getenv("NESTVANE_WAKE_ALL");
+    // Work that any idle thread of a process may take (BinderConnection::incoming) wakes one thread that
+    // waits in the Binder call, as Linux picks one (binder_select_thread_ilocked): the others would find
+    // the queue empty and wait again. The thread that takes the work wakes the next one while more is
+    // left (binderWriteRead). NESTVANE_BINDER_WAKE_ALL=1 wakes every idle thread, as before 2.3.
+    static const bool binderOne = !std::getenv("NESTVANE_BINDER_WAKE_ALL");
+    binderHandedTo.clear();
     const size_t wakeSlot = wakeReport ? (reinterpret_cast<uintptr_t>(__builtin_return_address(0)) >> 2) % wakeCallers.size() : 0;
     for (const WaitField* field : waitIndex.pollers) {
         const uint64_t tid = field->tid;
@@ -9883,8 +9894,13 @@ void ProbeLinux::wakePollers(const EventState* changedEvent, bool binderOnly, co
             const auto& files = thread.process->descriptors;
             const auto fd = files.find(thread.waitingBinderFd);
             // A direct Binder ioctl needs queued work or a change to its descriptor.
-            if (fd != files.end() && fd->second.binder == binder &&
-                !binderReadable(*binder, thread.process->id, tid)) continue;
+            if (fd != files.end() && fd->second.binder == binder) {
+                if (!binderReadable(*binder, thread.process->id, tid)) continue;
+                if (binderOnly && binderOne && !binderHasOwnWork(*binder, tid)) {
+                    if (std::ranges::find(binderHandedTo, binder.get()) != binderHandedTo.end()) continue;
+                    binderHandedTo.push_back(binder.get());
+                }
+            }
         }
         if (wakeReport && thread.wakesPassedBy) {
             const auto late = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - thread.passedBySince).count();

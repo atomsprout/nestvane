@@ -29,6 +29,7 @@ targets:
       - sdk: UIKit.framework
       - sdk: UniformTypeIdentifiers.framework
       - sdk: AVFoundation.framework
+      - sdk: Accelerate.framework
       - sdk: CoreMedia.framework
       - sdk: CoreVideo.framework
       - sdk: VideoToolbox.framework
@@ -96,6 +97,7 @@ targets:
       - sdk: UIKit.framework
       - sdk: UniformTypeIdentifiers.framework
       - sdk: AVFoundation.framework
+      - sdk: Accelerate.framework
       - sdk: CoreMedia.framework
       - sdk: CoreVideo.framework
       - sdk: VideoToolbox.framework

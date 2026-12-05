@@ -159,6 +159,11 @@ bool ProbeLinux::binderReadable(const BinderConnection& connection, uint64_t pid
            binderCallLostPeer(connection, tid);
 }
 
+bool ProbeLinux::binderHasOwnWork(const BinderConnection& connection, uint64_t tid) const {
+    const auto directed = connection.directed.find(tid);
+    return (directed != connection.directed.end() && !directed->second.empty()) || binderCallLostPeer(connection, tid);
+}
+
 bool ProbeLinux::binderCallLostPeer(const BinderConnection& connection, uint64_t tid) const {
     const auto pending = connection.pendingCalls.find(tid);
     if (pending == connection.pendingCalls.end()) return false;
@@ -906,7 +911,10 @@ uint64_t ProbeLinux::binderWriteRead(Machine& machine, const Descriptor& fd) {
             if (calls->second.empty()) connection.pendingCalls.erase(calls);
         }
     }
+    const bool processWork = &queue == &connection.incoming;
     queue.pop_front();
+    // One thread was woken for the process's queue (wakePollers): with more in it, the next one.
+    if (processWork && !connection.incoming.empty()) wakeBinderPollers(connection.owner, connection.owner);
     return 0;
 }
 

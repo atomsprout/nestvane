@@ -2856,8 +2856,10 @@ int main() {
             bool available(Facing) const override { return true; }
             bool start(Facing facing) override { started = facing; state = Status::starting; return true; }
             Status status() const override { return state; }
-            bool copyFrame(Format format, std::span<uint8_t> bytes) override {
-                assert(bytes.size() == frameBytes(format));
+            Size copied{};
+            bool copyFrame(Format format, Size size, std::span<uint8_t> bytes) override {
+                assert(bytes.size() == frameBytes(format, size));
+                copied = size;
                 std::ranges::fill(bytes, format == Format::rgba ? 0x92 : 0x31);
                 return true;
             }
@@ -2934,7 +2936,7 @@ int main() {
         {
             const auto list = command(catalog, "list");
             assert(list.starts_with("ok:name=nestvane-rear "));
-            assert(list.find("\nname=nestvane-front channel=0 pix=876758866 dir=front framedims=640x480 sensor_orientation=270\n") != std::string::npos);
+            assert(list.find("\nname=nestvane-front channel=0 pix=876758866 dir=front framedims=640x480,1280x720,1920x1080 sensor_orientation=270\n") != std::string::npos);
         }
         assert(syscall(57, {catalog}) == 0);
 
@@ -2992,7 +2994,7 @@ int main() {
             assert(syscall(29, {address, 0xc028470c, wire}) == 0 && word(wire + 16) == 0);
         };
         ping(0, 6);
-        ping(GuestCameraSource::frameBytes(GuestCameraSource::Format::rgba), 1);
+        ping(GuestCameraSource::frameBytes(GuestCameraSource::Format::rgba, {1280, 720}), 1);
         const auto offset = word(wire), length = word(wire + 8);
         assert(device.store64(wire, offset) && device.store64(wire + 8, length));
         assert(syscall(29, {address, 0xc010470d, wire}) == 0);
@@ -3037,6 +3039,11 @@ int main() {
         assert(command(rear, "frame dim=640x480 pix=842093913 offset=" + std::to_string(offset)) == "ok");
         assert(word(mapping) == 0x3131313131313131ULL);
         assert(command(rear, "frame dim=640x480 pix=876758866 offset=" + std::to_string(offset + length)).starts_with("ko:"));
+        // A larger size the camera offers, and one it does not.
+        assert(command(rear, "frame dim=1280x720 pix=876758866 offset=" + std::to_string(offset)) == "ok");
+        assert(camera->copied.width == 1280 && camera->copied.height == 720 && word(mapping) == 0x9292929292929292ULL);
+        assert(command(rear, "frame dim=800x600 pix=876758866 offset=" + std::to_string(offset)).starts_with("ko:"));
+        assert(command(rear, "frame dim=1920x1080 pix=876758866 offset=" + std::to_string(offset)).starts_with("ko:"));
         assert(command(rear, "stop") == "ok" && camera->stops == 2);
         assert(send(rear, "start") == 6 && syscall(57, {rear}) == 0 && camera->stops == 3);
         assert(syscall(215, {mapping, length}) == 0 && syscall(57, {address}) == 0);

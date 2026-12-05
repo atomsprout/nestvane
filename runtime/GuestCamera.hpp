@@ -15,12 +15,19 @@ namespace nestvane {
 
 class GuestCameraSource {
 public:
-    static constexpr unsigned width = 640, height = 480;
+    // The picture sizes a camera offers. The first is the one every Android camera has to have; the
+    // others are cut from the same picture, the wide ones from its middle.
+    struct Size { unsigned width, height; };
+    static constexpr std::array<Size, 3> sizes{{{640, 480}, {1280, 720}, {1920, 1080}}};
+    static constexpr bool offered(Size size) {
+        for (const auto& one : sizes) if (one.width == size.width && one.height == size.height) return true;
+        return false;
+    }
     enum class Status { starting, ready, unavailable };
     enum class Format { rgba, yuv420 };
     enum class Facing { back, front };
-    static constexpr size_t frameBytes(Format format) {
-        constexpr size_t pixels = size_t(width) * height;
+    static constexpr size_t frameBytes(Format format, Size size) {
+        const size_t pixels = size_t(size.width) * size.height;
         return format == Format::rgba ? pixels * 4 : pixels * 3 / 2;
     }
 
@@ -28,7 +35,7 @@ public:
     virtual bool available(Facing facing) const = 0;
     virtual bool start(Facing facing) = 0; // Acquire the single camera lease, for the back or the front camera.
     virtual Status status() const = 0;
-    virtual bool copyFrame(Format format, std::span<uint8_t> destination) = 0;
+    virtual bool copyFrame(Format format, Size size, std::span<uint8_t> destination) = 0;
     virtual void stop() = 0;
 };
 
@@ -40,7 +47,7 @@ public:
     static constexpr std::string_view rear = "qemud:camera:name=nestvane-rear";
     static constexpr std::string_view front = "qemud:camera:name=nestvane-front";
     using Facing = GuestCameraSource::Facing;
-    using WriteFrame = std::function<bool(uint64_t, GuestCameraSource::Format)>;
+    using WriteFrame = std::function<bool(uint64_t, GuestCameraSource::Format, GuestCameraSource::Size)>;
 
     // The pipe a camera HAL opens by name: the catalog, or one camera.
     static std::optional<std::pair<bool, Facing>> service(std::string_view name) {
@@ -133,14 +140,18 @@ private:
     }
 
     bool frame(std::string_view fields) {
-        if (!leased || camera->status() != GuestCameraSource::Status::ready ||
-            token(fields, "dim=") != "640x480") return false;
+        if (!leased || camera->status() != GuestCameraSource::Status::ready) return false;
+        const auto dimensions = token(fields, "dim=");
+        const auto by = dimensions.find('x');
+        GuestCameraSource::Size size{};
+        if (by == std::string_view::npos || !parse(dimensions.substr(0, by), size.width) ||
+            !parse(dimensions.substr(by + 1), size.height) || !GuestCameraSource::offered(size)) return false;
         constexpr uint32_t rgba = 876758866, yuv420 = 842093913; // V4L2 RGB32 and YUV420.
         uint32_t format = 0;
         uint64_t destination = 0;
         if (!parse(token(fields, "pix="), format) || !parse(token(fields, "offset="), destination) ||
             (format != rgba && format != yuv420)) return false;
-        return writeFrame(destination, format == rgba ? GuestCameraSource::Format::rgba : GuestCameraSource::Format::yuv420);
+        return writeFrame(destination, format == rgba ? GuestCameraSource::Format::rgba : GuestCameraSource::Format::yuv420, size);
     }
 
     void handle(std::string_view command) {
@@ -148,11 +159,13 @@ private:
             if (command != "list") return respond("ko:invalid catalog command");
             // Android's front cameras are mounted turned the other way from the back ones (270 against 90), and
             // their frames are not mirrored: the app mirrors its own preview.
-            std::string list = "ok:";
+            std::string list = "ok:", dimensions;
+            for (const auto& size : GuestCameraSource::sizes)
+                dimensions += (dimensions.empty() ? "" : ",") + std::to_string(size.width) + "x" + std::to_string(size.height);
             if (camera->available(Facing::back))
-                list += "name=nestvane-rear channel=0 pix=876758866 dir=back framedims=640x480 sensor_orientation=90\n";
+                list += "name=nestvane-rear channel=0 pix=876758866 dir=back framedims=" + dimensions + " sensor_orientation=90\n";
             if (camera->available(Facing::front))
-                list += "name=nestvane-front channel=0 pix=876758866 dir=front framedims=640x480 sensor_orientation=270\n";
+                list += "name=nestvane-front channel=0 pix=876758866 dir=front framedims=" + dimensions + " sensor_orientation=270\n";
             return respond(list);
         }
         if (command == "connect" && camera->available(facing)) {

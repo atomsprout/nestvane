@@ -163,7 +163,8 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
         out << "  host thread time: " << duration_cast<milliseconds>(syscallTime).count() << " ms in system calls, "
             << duration_cast<milliseconds>(scheduleTime).count() << " ms in the scheduler, of which "
             << duration_cast<milliseconds>(linux.idleTime).count() << " ms asleep in " << linux.idleWaits << " waits; "
-            << linux.threadSwitches << " thread switches; interpreted in place " << inPlaceInstructions
+            << linux.threadSwitches << " thread switches; " << linux.timerScans << " scans of the threads' timers in "
+            << duration_cast<milliseconds>(linux.timerScanTime).count() << " ms; interpreted in place " << inPlaceInstructions
             << " instructions in " << duration_cast<milliseconds>(inPlaceTime).count() << " ms ("
             << inPlaceInstructions / uint64_t(std::max<int64_t>(1, duration_cast<microseconds>(inPlaceTime).count()))
             << " million a second), " << inPlaceStretched << " of them in stretches after a fault; costliest calls:";
@@ -1271,8 +1272,10 @@ DynamicReport probeInit(const std::string& directory, const std::string& databas
         linux.setGraphicsDma(std::move(graphicsDma));
         if (camera) {
             // The image has no media profiles, so Android falls back to its built-in ones, whose video sizes stop
-            // at 352x288. Camera API 1 lists only preview sizes inside the video size range, our camera's one size
-            // (640x480) is outside it, and every API 1 app (Open Camera among them) then fails to open a camera.
+            // at 352x288. Camera API 1 lists only preview sizes inside the video size range, our camera's smallest
+            // size (640x480) is outside it, and every API 1 app (Open Camera among them) then fails to open a camera.
+            // Video is recorded up to 720p: the encoder is Android's software one. Pictures go up to 1920x1080
+            // (GuestCameraSource::sizes).
             static constexpr std::string_view mediaProfiles = R"xml(<?xml version="1.0" encoding="utf-8"?>
 <MediaSettings>
     <CamcorderProfiles cameraId="0">
@@ -1282,6 +1285,14 @@ DynamicReport probeInit(const std::string& directory, const std::string& databas
         </EncoderProfile>
         <EncoderProfile quality="timelapse480p" fileFormat="mp4" duration="30">
             <Video codec="h264" bitRate="2000000" width="640" height="480" frameRate="30" />
+            <Audio codec="aac" bitRate="96000" sampleRate="48000" channels="1" />
+        </EncoderProfile>
+        <EncoderProfile quality="720p" fileFormat="mp4" duration="60">
+            <Video codec="h264" bitRate="6000000" width="1280" height="720" frameRate="30" />
+            <Audio codec="aac" bitRate="96000" sampleRate="48000" channels="1" />
+        </EncoderProfile>
+        <EncoderProfile quality="timelapse720p" fileFormat="mp4" duration="30">
+            <Video codec="h264" bitRate="6000000" width="1280" height="720" frameRate="30" />
             <Audio codec="aac" bitRate="96000" sampleRate="48000" channels="1" />
         </EncoderProfile>
         <ImageEncoding quality="95" />
@@ -1296,6 +1307,14 @@ DynamicReport probeInit(const std::string& directory, const std::string& databas
         </EncoderProfile>
         <EncoderProfile quality="timelapse480p" fileFormat="mp4" duration="30">
             <Video codec="h264" bitRate="2000000" width="640" height="480" frameRate="30" />
+            <Audio codec="aac" bitRate="96000" sampleRate="48000" channels="1" />
+        </EncoderProfile>
+        <EncoderProfile quality="720p" fileFormat="mp4" duration="60">
+            <Video codec="h264" bitRate="6000000" width="1280" height="720" frameRate="30" />
+            <Audio codec="aac" bitRate="96000" sampleRate="48000" channels="1" />
+        </EncoderProfile>
+        <EncoderProfile quality="timelapse720p" fileFormat="mp4" duration="30">
+            <Video codec="h264" bitRate="6000000" width="1280" height="720" frameRate="30" />
             <Audio codec="aac" bitRate="96000" sampleRate="48000" channels="1" />
         </EncoderProfile>
         <ImageEncoding quality="95" />

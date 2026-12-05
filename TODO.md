@@ -397,10 +397,10 @@ Termux 挪到 1.28（用户 2026-11-30 定）；为它做的几处通用修复�
 
 - [ ] 最先：iPhone 14 上补一轮回归和开机检查（2.2、2.2.1 都没在它上面测过；两个处理器会改变每个应用的线程数）
 - [ ] 量后装应用的时间花在哪（iPhone 17 Pro；两个游戏用户觉得还行，所以再加上兼容表里慢的 LocalSend 或 AppFlowy）：打开和操作时时间花在哪（ART 的解释器、我们的解释器、图形命令、系统调用）。2.4、2.5、2.7 的先后按这个结果定；现在的排法是按原理推的，没有量过
-- [ ] 有名字的唤醒默认打开（`NESTVANE_WAKE_NAMED=1`，线程切换 422 万 → 170 万次），并扩到 epoll：每个对象只通知等它的线程。先在 iPhone 14 和 iPad 上各跑几遍回归；`system_suspend` 的中止再出现，这一项和下一项就退到 2.6
-- [ ] Binder 交接：一条命令只挑一个空闲线程叫醒（现在平均叫醒约 7 个）；答复直接放到等它的调用线程上
-- [ ] 定时器从每 200 微秒扫全部线程改成按到期时间排的堆
-- [ ] 核对三处我们有没有：PLT 桩和手写汇编的函数是否也翻译了；每次进入原生代码的指令预算（时间片）够不够长；未命中路径上有没有 `thread_local`、`getenv`、`fstat`
+- [ ] 有名字的唤醒默认打开（线程切换 422 万 → 170 万次），并扩到 epoll：每个对象只通知等它的线程。先在 iPhone 14 和 iPad 上各跑几遍回归；`system_suspend` 的中止再出现，这一项和下一项就退到 2.6。**2026-12-04 代码改了，设备上还没跑**：默认打开，`NESTVANE_WAKE_ALL=1` 回到原来的做法（`NESTVANE_WAKE_NAMED` 不再有用）；主机测试通过。epoll 那一半没动：epoll 的等待者对有名字的唤醒本来就只看自己的清单，剩下的是说不出“什么变了”的唤醒（之前量到一处 3582 次叫醒 39 万个线程次），要在设备上用 `NESTVANE_WAKE_REPORT=1` 找出是哪一处再改
+- [ ] Binder 交接：一条命令只挑一个空闲线程叫醒（现在平均叫醒约 7 个）；答复直接放到等它的调用线程上。**2026-12-04 代码改了，设备上还没跑**：进程队列里的活（谁都能接的）一次唤醒只叫醒一个等在 Binder 调用里的线程，照 Linux 的做法；接走的线程发现队列里还有，就再叫醒下一个。答复和指名的命令本来就只叫醒那个线程。`NESTVANE_BINDER_WAKE_ALL=1` 回到原来的做法。主机测试通过；没有专门给它写主机测试
+- [ ] 定时器从每 200 微秒扫全部线程改成按到期时间排的堆。**先量再定**：这一遍扫描除了到期时间还管信号、子进程结束、时间片，改成堆要动的地方多。统计报告里加了扫描的次数和总时间（“scans of the threads' timers”），设备上看占主循环多少再决定做不做
+- [x] 核对三处我们有没有（2026-12-04，读代码）：（1）PLT 桩和手写汇编的函数也翻译了：改写器按整个可执行段翻译（`experiments/g0/e3/rewrite.py`），不按符号。（2）时间片：有翻译时每个线程一轮 32768 条客体指令（`ProbeLinux.cpp` 的 `sliceLength`）；应用自带的库走解释器，约 4 个周期一条，一轮只有约 40 微秒，够不够长要在设备上把它调大对比，没量。（3）未命中路径：`getenv` 都只在第一次求值；进解释器（`interpretInSpace`）每次有三处 `thread_local` 和一次 `sigsetjmp`，是每次进入一次、不是每条指令一次，进入有多频繁要在设备上数
 - [x] 可写的内存块也在 fork 时共用、写到才分开：1.30 做了，见 1.30 一节
 - [ ] 验收：回归里没有中止；打开应用时线程切换明显减少；两个游戏的时间去向有数字；三台设备开机都不慢于各自的基线
 
@@ -413,9 +413,12 @@ Termux 挪到 1.28（用户 2026-11-30 定）；为它做的几处通用修复�
 开机前，在 Mac 上：
 
 - [ ] 2.3 的“量两个游戏”做完：ART 的解释器不是时间的大头的话，nterp 不值得为它重建，这一批的主项要换
-- [ ] 核对哪些项不用重建，不用的从这批里拿掉、直接做：相机分辨率从 640×480 提到 720p 或 1080p；VP9 硬件解码（iPad Air M3、iPhone 17 Pro 的解码器支持，iPhone 14 不支持，按设备走）；KernelSU 模块卡在哪（见 1.12 一节）
-- [ ] 补丁先写好：nterp 用到的 x25–x28 换成别的寄存器；链接器的预链接记录按“文件 + 偏移”记；平板布局的桌面搜索框和 Settings 双栏
-- [ ] 列出要从构建机带回来的文件（见下面“关机前”），和带回来放哪
+- [x] 核对哪些项不用重建（2026-12-04）：
+  - 相机分辨率：不用重建，640×480 全是我们这边定的（`runtime/GuestCamera.hpp`、`ios/IOSCamera.mm`、运行时挂上的 media profiles），相机 HAL 里没有写死的尺寸表。**代码改了，设备上还没试**：相机报 640×480、1280×720、1920×1080 三种尺寸，iOS 这边取传感器 4:3 的整幅画面（不小于 1920×1080 的最小一档），按每一帧要的尺寸从中间裁、缩；录像加了 720p 一档（编码是 Android 的软件编码器，1080p 没加）。HAL 把 `framedims` 当逗号分隔的列表是照 AOSP 的做法推的，要在设备上确认
+  - VP9 硬件解码：放进重建。客体的编解码服务里已经有 `c2.goldfish.vp9.decoder`，但 1.16 的补丁只让 H.264、HEVC 把画面按字节交回来，VPX 那个没改，它会要宿主直接画进颜色缓冲区，我们没有这条路。重建时给 `C2GoldfishVpxDec.cpp` 加同样的一行，再在运行时加 VP9 的解码会话、清单和 bootconfig。iOS 上 VP9 解码器要 26.2 以上才能注册，iPhone 14（iOS 17）用不了
+  - KernelSU 模块：不用重建，也不在这一批。缺的是内核层的 overlay 挂载和在开机各阶段运行 `ksud`，都是我们这边的活，不排版本
+- [ ] 补丁先写好：nterp 用到的 x25–x28 换成别的寄存器；链接器的预链接记录按“文件 + 偏移”记；平板布局的桌面搜索框和 Settings 双栏。**这台 Mac 上没有 Android 源码，补丁只能开机后对着源码写。**先查了 nterp（2026-12-04，读 android-17.0.0_r1 的 `arm64ng/main.S` 前半、`invoke.S`、`object.S`、`other.S`、`nterp.cc`、`nterp_helpers.cc`）：四个寄存器各有固定用途，x25 是引用数组（xREFS），x26 是线程缓存（xCACHE），x27 是 dex 文件（xDEXFILE），x28 是跨调用保存返回类型的临时量（xCSTMP）；被调用者保存的寄存器里只有 x21 看起来没用上。所以不是“换个名字”：x25 可以换到 x21，另外三个要改成放在栈帧里、用时再取（xDEXFILE、xCACHE 可以从方法重新算出来），恢复寄存器的宏里偏移是写死的也要跟着改。比原来估的难，开机后先花半天试这一项，不成就按原计划放弃、做其余几项
+- [x] 列出要从构建机带回来的文件，见下面“关机前”（2026-12-04 按根目录的来历清点后补全）
 
 开机后，一次做完：
 
@@ -432,11 +435,22 @@ Termux 挪到 1.28（用户 2026-11-30 定）；为它做的几处通用修复�
 
 - [ ] 带回 2.5 要用的：dex2oat 的主机端程序和它要的启动镜像文件。不带回来，2.5 的 Java 部分还得再开一次机
 - [ ] 带回符号文件和其余主机端工具，不只是系统镜像
-- [ ] 根目录能重新生成：发布用的根目录是在 Mac 上手工改过的，现在没有一条脚本能从构建产物重做一遍，只能照 `results/G0.md` 的记录还原。把这些手工步骤写成脚本，重建出来的根目录和 2.2.1 的 IPA 里那份逐文件比对。之后只要有构建产物，在 Mac 上就能重新生成根目录
+- [ ] 带回解开的系统模块目录和整棵 `/system`（`experiments/aosp/fetch.sh` 取的那棵，`out/target/product/emu64a16k/{system,apex}`，连同 `root/init.environ.rc`）：翻译全部代码时要它（`tools/build-native-code.py` 的第二个参数），软件编解码器那一步也要它。2026-12-04 清理时把 Mac 上那份删了，现在这台 Mac 不能完整重新翻译，只能用 2.2.1 安装包里翻译好的代码库（见下面“这台 Mac 上现在怎么构建”）
+- [ ] 带回最终那次构建的模拟器镜像（`emu_img_zip`）和 `NOTICE.txt`：Mac 上那份模拟器镜像（`~/Library/Android/sdk/system-images/android-37/nestvane-reserved`）是 11-21 的，比 1.16、1.17、1.26 重建出来的 `services.jar`、system_server 的预编译代码、Launcher3 和编解码服务都旧，这几样现在只在发布的根目录里有
+- [ ] 根目录能重新生成：发布用的根目录是在 Mac 上手工改过的，现在没有一条脚本能从构建产物重做一遍，只能照 `results/G0.md` 的记录还原。把这些手工步骤写成脚本，重建出来的根目录和 2.2.1 的 IPA 里那份逐文件比对。之后只要有构建产物，在 Mac 上就能重新生成根目录。2026-12-04 清点了来历，顺序是：启动模拟器 → `tools/prepare-init-root.py` → `tools/build-netbpfload.py` → `tools/prepare-boot-image.py --framework-diagnostic --framework-apps --prebuilt-code --tethering-loader`（当时的完整命令行没有记下来）→ `tools/build-overlays.sh` → `tools/prepare-property-reader.sh`（命令行工具、各个小程序和 jar、应用商店、setjmp 库都在里面）→ `tools/add-webview.sh`。根目录里带 nestvane 字样的文件都对得上其中一步。缺的两处：软件编解码器和媒体的几个辅助服务（`prepare-boot-image.py` 里有 `add_software_codecs`、`add_media_helpers` 两个函数，但 `main` 没有调它们）；重建后直接从构建机换进来的那几个文件（上一条）。这些步骤都能在 Mac 上跑，不需要构建机上的 Linux 主机端工具
 - [ ] 构建完存一份新快照：下次恢复出来就是编好的状态，改一处只需增量编译。旧快照删不删问用户
 - [ ] 发布后删掉虚拟机和磁盘
 
 - [ ] 验收：两个游戏里同一操作的时间比 2.3 量的短，数字写进发布说明；重建的根目录和发布的一致；iPad 平板布局下桌面图标不被遮住；带回来的文件够 2.5 用，不用再开机；开机按 10% 的规则检查
+
+### 这台 Mac 上现在怎么构建（2026-12-04）
+
+清理之后 `generated/` 里没有根目录、翻译好的代码和图形库。从 2.2.1 的安装包恢复，不重新翻译。`tools/restore-build-from-ipa.sh <IPA>` 做下面前两步（脚本是照当时手敲的命令写的，读清单的那一半跑过，整条脚本没有从头再跑一遍）：
+
+- 解开 `generated/release/Nestvane-2.2.1.ipa`，`android17-init-root` 放到 `generated/native-app/`，12 个 `NestvaneCode*.framework` 放到 `generated/native-code/ios/lib/`，gfxstream 和 ANGLE 的三个库放到 `generated/graphics/`，`NOTICE-WEBVIEW.html` 放到 `generated/webview/`，`android17-linker64.elf` 等几个小文件放到 `generated/guests/`
+- `generated/native-code/modules.c`（翻译的清单：每份翻译的内容键、大小、符号、地址、名字）从安装包的主程序里读回来：表在 `_nestvane_native_modules`，符号用 `dyld_info -fixups` 查。1289 项，和发布时的日志一致。各文件的地址另存了一份 `generated/native-code/shipped-addresses.txt`，以后重新翻译时用它，地址才和发布的一样
+- 然后 `xcodegen generate`、`xcodebuild`、`tools/embed-ios-graphics.sh` 照旧。只改运行时（`runtime/`、`ios/`）够用；改写器或根目录里的程序一变就不行，要等上面带回来的那棵目录
+- 不要跑 `tools/prepare-ios-native.sh`：它会删掉 `generated/native-app` 并重新翻译
 
 ## 2.5 后装应用提速（二）：在 Mac 上翻译应用（约 3–4 天）
 

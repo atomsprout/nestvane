@@ -1,10 +1,12 @@
 #import <AVFoundation/AVFoundation.h>
+#import <Accelerate/Accelerate.h>
 #import <UIKit/UIKit.h>
 
 #include "IOSCamera.hpp"
 
 #include <chrono>
 #include <mutex>
+#include <vector>
 
 using Camera = nestvane::GuestCameraSource;
 using Status = Camera::Status;
@@ -15,7 +17,7 @@ using Facing = Camera::Facing;
 - (BOOL)start:(Facing)facing;
 - (Status)status;
 - (void)stop;
-- (BOOL)copyFrame:(Camera::Format)format into:(std::span<uint8_t>)destination;
+- (BOOL)copyFrame:(Camera::Format)format size:(Camera::Size)size into:(std::span<uint8_t>)destination;
 @end
 
 @implementation NestvaneCameraCapture {
@@ -32,6 +34,8 @@ using Facing = Camera::Facing;
     Status _status;
     CVPixelBufferRef _frame;
     std::chrono::steady_clock::time_point _lastFrame;
+    // A picture brought to the size asked for, before it is converted: its luma and its chroma pairs.
+    std::vector<uint8_t> _scaledLuma, _scaledChroma;
 }
 
 - (instancetype)init {
@@ -111,17 +115,46 @@ using Facing = Camera::Facing;
         std::lock_guard lock(_lock);
         if (_generation == generation) _status = Status::unavailable;
     };
-    if (!input || ![session canSetSessionPreset:AVCaptureSessionPreset640x480]) {
+    if (!input || ![session canAddInput:input] || ![session canAddOutput:output]) {
         unavailable();
         return;
     }
-    session.sessionPreset = AVCaptureSessionPreset640x480;
-    if (![session canAddInput:input] || ![session canAddOutput:output]) {
-        unavailable();
-        return;
+    // The sensor's whole 4:3 picture, at least as large as the largest size offered: the smaller and the
+    // wide sizes are made from it (copyFrame), so every size shows the same view. The smallest such format
+    // that gives 30 pictures a second; without one, the 640x480 preset as before.
+    AVCaptureDeviceFormat* chosen = nil;
+    const auto largest = Camera::sizes.back();
+    for (AVCaptureDeviceFormat* format in _device.formats) {
+        const auto description = format.formatDescription;
+        const auto dimensions = CMVideoFormatDescriptionGetDimensions(description);
+        if (CMFormatDescriptionGetMediaSubType(description) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+            dimensions.width * 3 != dimensions.height * 4 || unsigned(dimensions.width) < largest.width ||
+            unsigned(dimensions.height) < largest.height) continue;
+        bool thirty = false;
+        for (AVFrameRateRange* range in format.videoSupportedFrameRateRanges) thirty |= range.maxFrameRate >= 30;
+        if (!thirty) continue;
+        if (!chosen || dimensions.width < CMVideoFormatDescriptionGetDimensions(chosen.formatDescription).width) chosen = format;
     }
+    [session beginConfiguration];
     [session addInput:input];
     [session addOutput:output];
+    if (chosen && [_device lockForConfiguration:&error]) {
+        session.sessionPreset = AVCaptureSessionPresetInputPriority;
+        _device.activeFormat = chosen;
+        _device.activeVideoMinFrameDuration = _device.activeVideoMaxFrameDuration = CMTimeMake(1, 30);
+        [_device unlockForConfiguration];
+    } else if ([session canSetSessionPreset:AVCaptureSessionPreset640x480]) {
+        session.sessionPreset = AVCaptureSessionPreset640x480;
+    } else {
+        [session commitConfiguration];
+        unavailable();
+        return;
+    }
+    [session commitConfiguration];
+    if (chosen) {
+        const auto dimensions = CMVideoFormatDescriptionGetDimensions(chosen.formatDescription);
+        NSLog(@"Nestvane camera: capturing %dx%d", dimensions.width, dimensions.height);
+    }
     AVCaptureConnection* connection = [output connectionWithMediaType:AVMediaTypeVideo];
     if ([connection isVideoRotationAngleSupported:0]) connection.videoRotationAngle = 0;
     // The sensor's own picture, unmirrored, as an Android camera gives it: the app mirrors a front preview itself.
@@ -176,7 +209,7 @@ using Facing = Camera::Facing;
     if (!frame) return;
     std::lock_guard lock(_lock);
     if (!_leased || _generation != _sessionGeneration) return;
-    if (CVPixelBufferGetWidth(frame) != Camera::width || CVPixelBufferGetHeight(frame) != Camera::height ||
+    if (CVPixelBufferGetWidth(frame) < Camera::sizes.front().width || CVPixelBufferGetHeight(frame) < Camera::sizes.front().height ||
         CVPixelBufferGetPixelFormatType(frame) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) {
         _status = Status::unavailable;
         return;
@@ -187,17 +220,43 @@ using Facing = Camera::Facing;
     _status = Status::ready;
 }
 
-- (BOOL)copyFrame:(Camera::Format)format into:(std::span<uint8_t>)destination {
+- (BOOL)copyFrame:(Camera::Format)format size:(Camera::Size)size into:(std::span<uint8_t>)destination {
     std::lock_guard lock(_lock);
-    if (!_frame || _status != Status::ready || destination.size() != Camera::frameBytes(format) ||
+    if (!_frame || _status != Status::ready || !Camera::offered(size) || destination.size() != Camera::frameBytes(format, size) ||
         std::chrono::steady_clock::now() - _lastFrame > std::chrono::seconds(2)) return NO;
     const CVPixelBufferRef buffer = _frame;
     if (CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return NO;
     const auto* yPlane = static_cast<const uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(buffer, 0));
     const auto* uvPlane = static_cast<const uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(buffer, 1));
-    const auto yStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0);
-    const auto uvStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1);
-    constexpr auto width = Camera::width, height = Camera::height;
+    auto yStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0);
+    auto uvStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1);
+    const unsigned width = size.width, height = size.height;
+    const unsigned long sourceWidth = CVPixelBufferGetWidth(buffer), sourceHeight = CVPixelBufferGetHeight(buffer);
+    if (sourceWidth != width || sourceHeight != height) {
+        // The largest part of the picture with the shape asked for, from its middle, brought to that size.
+        unsigned long cropWidth = sourceWidth, cropHeight = sourceWidth * height / width;
+        if (cropHeight > sourceHeight) {
+            cropHeight = sourceHeight;
+            cropWidth = sourceHeight * width / height;
+        }
+        cropWidth &= ~1UL;
+        cropHeight &= ~1UL;
+        const unsigned long left = ((sourceWidth - cropWidth) / 2) & ~1UL, top = ((sourceHeight - cropHeight) / 2) & ~1UL;
+        _scaledLuma.resize(size_t(width) * height);
+        _scaledChroma.resize(size_t(width) * height / 2);
+        vImage_Buffer lumaIn{const_cast<uint8_t*>(yPlane) + top * yStride + left, cropHeight, cropWidth, yStride};
+        vImage_Buffer lumaOut{_scaledLuma.data(), height, width, width};
+        vImage_Buffer chromaIn{const_cast<uint8_t*>(uvPlane) + top / 2 * uvStride + left, cropHeight / 2, cropWidth / 2, uvStride};
+        vImage_Buffer chromaOut{_scaledChroma.data(), height / 2, width / 2, width};
+        if (vImageScale_Planar8(&lumaIn, &lumaOut, nullptr, kvImageNoFlags) != kvImageNoError ||
+            vImageScale_CbCr8(&chromaIn, &chromaOut, nullptr, kvImageNoFlags) != kvImageNoError) {
+            CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+            return NO;
+        }
+        yPlane = _scaledLuma.data();
+        uvPlane = _scaledChroma.data();
+        yStride = uvStride = width;
+    }
     if (format == Camera::Format::yuv420) {
         for (unsigned y = 0; y < height; ++y)
             std::memcpy(destination.data() + y * width, yPlane + y * yStride, width);
@@ -236,7 +295,7 @@ public:
     bool available(Facing facing) const override { return [capture available:facing]; }
     bool start(Facing facing) override { return [capture start:facing]; }
     Status status() const override { return [capture status]; }
-    bool copyFrame(Format format, std::span<uint8_t> target) override { return [capture copyFrame:format into:target]; }
+    bool copyFrame(Format format, Size size, std::span<uint8_t> target) override { return [capture copyFrame:format size:size into:target]; }
     void stop() override { [capture stop]; }
 private:
     NestvaneCameraCapture* capture = [NestvaneCameraCapture new];
