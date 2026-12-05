@@ -6920,6 +6920,76 @@ int main() {
         assert(task.load64(events + 8, returned) && returned == 0xb1);
     }
 
+    {
+        // Work that any thread of a process may take wakes one of the threads waiting for it, and the
+        // next transaction the next one (wakePollers).
+        ProbeLinux guest(1, 0);
+        constexpr uint64_t directory = base + 0x40, fsName = base + 0x80, device = base + 0xc0;
+        constexpr uint64_t commands = base + 0x180, data = base + 0x300, output = base + 0x1000;
+        Machine task(Image{base, {{base, std::vector<uint8_t>(pageSize), 6}}, {}});
+        const auto invoke = [&](uint64_t number, std::array<uint64_t, 6> values) {
+            std::ranges::copy(values, task.cpu.x.begin());
+            task.cpu.x[8] = number;
+            assert(guest.syscall(task));
+            return task.cpu.x[0];
+        };
+        const auto write = [&](uint64_t address, const auto& value) {
+            assert(task.write(address, {reinterpret_cast<const uint8_t*>(&value), sizeof(value)}));
+        };
+        write(directory, "/dev/binder-one");
+        write(fsName, "binder");
+        write(device, "/dev/binder-one/binder");
+        assert(invoke(34, {uint32_t(-100), directory, 0755}) == 0);
+        assert(invoke(40, {fsName, directory, fsName}) == 0);
+        guest.setBootContext("u:r:servicemanager:s0");
+        const auto manager = invoke(56, {uint32_t(-100), device, 2});
+        assert(manager < 256 && invoke(29, {manager, 0x40046207}) == 0);
+        assert(invoke(222, {0, 8 * pageSize, 1, 0x4002, manager}) < uint64_t(-4095));
+        const auto second = invoke(220, {0x3d0f00, base + 0x900, base + 0x400, 0, base + 0x408});
+        const auto third = invoke(220, {0x3d0f00, base + 0xa00, base + 0x410, 0, base + 0x418});
+        const auto client = invoke(220, {0x1200011, 0, 0, 0, base + 0x420});
+        assert(second == 2 && third == 3 && client == 4);
+        // Each thread enters the loop and waits for work, with a request of its own: a thread that is
+        // woken reads its request again.
+        const auto waitForWork = [&](uint64_t args) {
+            write(commands, uint32_t{0x630c}); // BC_ENTER_LOOPER.
+            write(args, std::array<uint64_t, 6>{4, 0, commands, 0, 0, 0});
+            assert(invoke(29, {manager, 0xc0306201, args}) == 0);
+            write(args, std::array<uint64_t, 6>{0, 0, 0, 128, 0, output});
+            invoke(29, {manager, 0xc0306201, args});
+            assert(guest.blocked());
+        };
+        waitForWork(base + 0x500);
+        assert(guest.schedule(task) && guest.threadId() == second);
+        waitForWork(base + 0x540);
+        assert(guest.schedule(task) && guest.threadId() == third);
+        waitForWork(base + 0x580);
+        assert(guest.schedule(task) && guest.processId() == client);
+
+        guest.setBootContext("u:r:vold:s0");
+        const auto channel = invoke(56, {uint32_t(-100), device, 2});
+        assert(channel < 256);
+        const auto runnable = [&] {
+            const auto report = guest.workerReport(task, 1);
+            size_t count = 0;
+            for (const char* thread : {"  guest task 1/1   runnable", "  guest task 1/2   runnable", "  guest task 1/3   runnable"})
+                count += report.find(thread) != std::string::npos;
+            return count;
+        };
+        assert(runnable() == 0);
+        const auto send = [&] {
+            write(commands, uint32_t{0x40406300}); // BC_TRANSACTION, one way.
+            write(commands + 4, std::array<uint64_t, 8>{0, 0, (uint64_t{1} << 32) | 77, 0, 1, 0, data, 0});
+            write(data, uint8_t{1});
+            write(base + 0x5c0, std::array<uint64_t, 6>{68, 0, commands, 0, 0, 0});
+            assert(invoke(29, {channel, 0xc0306201, base + 0x5c0}) == 0);
+        };
+        send();
+        assert(runnable() == 1);
+        send();
+        assert(runnable() == 2);
+    }
+
     put(base + 200, "/dev/binder-abi");
     put(base + 230, "binder");
     put(base + 260, "/dev/binder-abi/binder");
