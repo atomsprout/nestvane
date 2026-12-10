@@ -58,7 +58,7 @@ Android's own Settings show Wi-Fi and Bluetooth as off, and Bluetooth cannot be 
 
 Apps' own native code (games, Flutter and React Native apps, browsers' engines) normally runs 70 to 90 times slower than the rest of Android, because iOS does not let an app make code of its own. It may when Nestvane was started with a debugger attached. Nestvane then translates such code on the device and it runs at nearly full speed.
 
-Since 2.6 this needs no switch: open Nestvane from StikDebug and the JIT is used; open it as usual and Nestvane interprets that code as before, with no wait. More → Settings → Speed has:
+Since 2.5.1 this needs no switch: open Nestvane from StikDebug and the JIT is used; open it as usual and Nestvane interprets that code as before, with no wait. More → Settings → Speed has:
 
 - **JIT (needs a debugger)**, on at first. The row shows **Running** when Nestvane was opened with a debugger and the JIT is in use, and **Not opened from a debugger** otherwise. Turned off, the JIT is never used.
 - **Open with StikDebug**: opens StikDebug, which asks once (**Enable and Run Script**) and then starts Nestvane with its debugger and its universal script. Close Nestvane first.

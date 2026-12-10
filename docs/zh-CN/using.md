@@ -49,7 +49,7 @@ Android 自己的设置里 Wi-Fi 和蓝牙显示为关着，蓝牙打不开：Ne
 
 应用自带的原生代码（游戏、Flutter 和 React Native 应用、浏览器内核）平时比 Android 其他部分慢 70 到 90 倍，因为 iOS 不让应用自己生成代码；但 Nestvane 启动时带着调试器就可以。这时 Nestvane 在设备上翻译这些代码，跑出接近原生的速度。
 
-2.6 起不用再开开关：从 StikDebug 打开 Nestvane 就用 JIT；照常打开就和以前一样解释执行，也不再多等。More → Settings → Speed 里有：
+2.5.1 起不用再开开关：从 StikDebug 打开 Nestvane 就用 JIT；照常打开就和以前一样解释执行，也不再多等。More → Settings → Speed 里有：
 
 - **JIT (needs a debugger)**，默认开。从调试器打开、JIT 在用时显示 **Running**，否则显示 **Not opened from a debugger**。关掉后无论怎么打开都不用 JIT。
 - **Open with StikDebug**：打开 StikDebug，它问一次（**Enable and Run Script**），然后带着调试器和通用脚本启动 Nestvane。先把 Nestvane 关掉。

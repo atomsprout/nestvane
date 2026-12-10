@@ -514,7 +514,7 @@ static NSString* const RootEnabledKey = @"RootEnabled";
 // On an iPad: Android is given a tablet's density, and lays its screens out as on a tablet (on by default since 2.4).
 static NSString* const TabletLayoutKey = @"TabletLayout";
 // The optional JIT (2.0, runtime/Jit.hpp): code that has no translation runs natively when the app was
-// started with a debugger attached (StikDebug; Xcode or lldb on iOS 17.0-17.3). On by default since 2.6:
+// started with a debugger attached (StikDebug; Xcode or lldb on iOS 17.0-17.3). On by default since 2.5.1:
 // it is used whenever that is so, without waiting for one; off, it is never used.
 static NSString* const JITKey = @"JIT";
 // StikDebug opens Nestvane with its debugger and the script that answers the JIT's request (runtime/Jit.cpp).
