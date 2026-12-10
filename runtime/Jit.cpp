@@ -379,7 +379,12 @@ bool makeView(Space& space) {
     return true;
 }
 
+// Code left to the interpreter (excludeRange): to find, by halves, which translated code an app goes wrong in.
+std::vector<std::pair<uint64_t, uint64_t>> excludedRanges;
+
 bool allowedRange(const Space& space, uint64_t start, uint64_t end) {
+    for (const auto& [from, to] : excludedRanges)
+        if (start < to && from < end) return false;
     for (const auto& [from, to] : space.allowed)
         if (from <= start && end <= to) return true;
     return false;
@@ -508,6 +513,11 @@ bool roomless() {
 }
 
 void setTable(const TableInfo& info) { tableInfo = info; }
+
+void excludeRange(uint64_t start, uint64_t end) {
+    std::lock_guard lock(mutex);
+    excludedRanges.emplace_back(start, end);
+}
 
 void allow(GuestSpace& owner, uint64_t start, uint64_t end) {
     if (!active() || start >= windowHigh || end <= windowLow) return;

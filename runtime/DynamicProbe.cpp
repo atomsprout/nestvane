@@ -470,6 +470,8 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
         try {
             if (cpu.stop == Stop::fault) {
                 const auto pc = cpu.pc, address = cpu.faultAddress, lr = cpu.x[30], sp = cpu.sp;
+                std::array<uint64_t, 31> faultRegisters{};
+                for (unsigned r = 0; r < 31; ++r) faultRegisters[r] = cpu.x[r];
                 const auto* code = machine.read(pc, sizeof(uint32_t), 1);
                 uint32_t faultWord = 0;
                 if (code) std::memcpy(&faultWord, code, sizeof(faultWord));
@@ -483,6 +485,12 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
                     fault << "guest SIGSEGV delivered to PID=" << linux.processId() << " TID=" << linux.threadId()
                           << std::hex << " PC=0x" << pc << " address=0x" << address << " word=0x" << faultWord
                           << " SP=0x" << sp << " LR=0x" << lr << " handler=0x" << cpu.pc << std::dec;
+                    if (traced && address < 4096) {
+                        // A null pointer in an app's own code: every register, to see where it came from.
+                        fault << std::hex;
+                        for (unsigned r = 0; r < 31; ++r) fault << (r ? " x" : " | x") << r << "=" << faultRegisters[r];
+                        fault << std::dec;
+                    }
                     report << "  " << fault.str() << '\n';
                     if (init && linux.androidLogObserver) {
                         const auto message = fault.str();

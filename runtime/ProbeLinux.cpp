@@ -6950,6 +6950,21 @@ uint64_t ProbeLinux::map(Machine& machine) {
                         return 0;
                     });
                 }
+                // NESTVANE_JIT_EXCLUDE="<part of a file's path>:<start>-<end>,..." (offsets in the file, hex)
+                // leaves that code of the file to the interpreter, wherever it is loaded.
+                if (static const char* text = std::getenv("NESTVANE_JIT_EXCLUDE"); text)
+                    for (std::string_view rest(text); !rest.empty();) {
+                        const auto comma = rest.find(',');
+                        const std::string part(rest.substr(0, comma));
+                        rest = comma == std::string_view::npos ? std::string_view() : rest.substr(comma + 1);
+                        const auto colon = part.rfind(':'), dash = part.find('-', colon == std::string::npos ? 0 : colon);
+                        if (colon == std::string::npos || dash == std::string::npos || fd.path.find(part.substr(0, colon)) == std::string::npos)
+                            continue;
+                        const uint64_t from = std::strtoull(part.c_str() + colon + 1, nullptr, 16),
+                                       to = std::strtoull(part.c_str() + dash + 1, nullptr, 16);
+                        if (to > x[5] && from < x[5] + (end - start))
+                            jit::excludeRange(start + std::max(from, x[5]) - x[5], start + std::min(to, x[5] + (end - start)) - x[5]);
+                    }
                 jit::allow(*machine.space, start, end);
             }
             if (!machine.space->interpreted() && androidLogObserver) {

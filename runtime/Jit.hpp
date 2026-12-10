@@ -55,6 +55,8 @@ void setTable(const TableInfo& info);
 struct Space;
 // A file's code was mapped at [start, end) in the window, executable, where it has no translation: it
 // may be translated for this space from now on, as long as the mapping stays (`invalidate`).
+// Leaves guest code in [start, end) to the interpreter (NESTVANE_JIT_EXCLUDE, for finding a fault).
+void excludeRange(uint64_t start, uint64_t end);
 void allow(GuestSpace& space, uint64_t start, uint64_t end);
 // The view's base for x26 (the entry for guest pc at base + 2 * pc), or 0 when the space has none.
 uint64_t tableBase(const GuestSpace& space);
