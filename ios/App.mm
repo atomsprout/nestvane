@@ -513,25 +513,28 @@ static NSString* const GoogleServicesKey = @"GoogleServices";
 static NSString* const RootEnabledKey = @"RootEnabled";
 // On an iPad: Android is given a tablet's density, and lays its screens out as on a tablet (on by default since 2.4).
 static NSString* const TabletLayoutKey = @"TabletLayout";
-// The optional JIT (2.0, runtime/Jit.hpp): from the next launch, code that has no translation runs natively
-// when a debugger attaches as the app starts (StikDebug; Xcode or lldb on iOS 17.0-17.3).
+// The optional JIT (2.0, runtime/Jit.hpp): code that has no translation runs natively when the app was
+// started with a debugger attached (StikDebug; Xcode or lldb on iOS 17.0-17.3). On by default since 2.6:
+// it is used whenever that is so, without waiting for one; off, it is never used.
 static NSString* const JITKey = @"JIT";
+// StikDebug opens Nestvane with its debugger and the script that answers the JIT's request (runtime/Jit.cpp).
+static NSString* const StikDebugLink = @"stikjit://enable-jit?bundle-id=com.atomsprout.nestvane&script-name=universal.js";
 static NSString* const RootGrantPrefix = @"RootGrant:";
 static NSString* const RootProfilePrefix = @"RootProfile:";
 // What the JIT did at this launch, in a few words, for Settings.
 static NSString* JITStatus() {
     if (nestvane::jit::roomless()) return @"No room on this device";
     if (nestvane::jit::active()) return @"Running";
-    if (!getenv("NESTVANE_JIT")) return @"";
-    return @"No debugger at launch";
+    if (!getenv("NESTVANE_JIT") || std::string_view(getenv("NESTVANE_JIT")) != "1") return @"Off";
+    return @"Not opened from a debugger";
 }
 static NSString* JITFooter() {
     return @"Apps' own native code (games, Flutter, React Native, browsers' engines) runs 70 to 90 times slower than the rest of "
-           @"Android, because iOS does not let apps make code. With a debugger attached as Nestvane starts it may, and that code "
-           @"is translated and runs at nearly full speed. Turn this on, then start Nestvane from StikDebug each time (iOS 17.4 "
-           @"and later), or attach Xcode or lldb and detach again (iOS 17.0 to 17.3). Without a debugger Nestvane starts as "
-           @"usual. It takes effect the next time Nestvane starts, and uses 64 MB more memory. Each app that uses it needs about 10 GB of "
-           @"address space, which an iPhone 14 (6 GB of memory) does not have left once Android has started.";
+           @"Android, because iOS does not let apps make code. Opened with a debugger it may, and that code is translated and runs "
+           @"at nearly full speed. Close Nestvane, then open it with StikDebug (the row above, or StikDebug's own list with the "
+           @"universal script); on iOS 17.0 to 17.3, start it from Xcode and detach. Opened as usual, Nestvane interprets that code "
+           @"as before. With the JIT it uses 64 MB more memory, and each app that uses it needs about 10 GB of address space, which "
+           @"a device with 6 GB of memory does not have left once Android has started: there it stays off. Turned off, it is never used.";
 }
 static NSInteger GuestDisplayRate() {
     static const NSInteger launchedWith = std::atoi(getenv("NESTVANE_DISPLAY_HZ") ?: "");
@@ -1211,7 +1214,8 @@ static void AskForRoot(NSString* name) {
                                                           @"detail": @"", @"url": @"", @"switch": TabletLayoutKey}] : @[])]
               arrayByAddingObject:row(@"folder", @"Shared files", @"Open in Files", files)]]},
         @{@"title": @"Speed", @"footer": JITFooter(),
-          @"rows": @[@{@"symbol": @"bolt", @"title": @"JIT (needs a debugger)", @"detail": JITStatus(), @"url": @"", @"switch": JITKey}]},
+          @"rows": @[@{@"symbol": @"bolt", @"title": @"JIT (needs a debugger)", @"detail": JITStatus(), @"url": @"", @"switch": JITKey},
+                     row(@"ant", @"Open with StikDebug", @"", StikDebugLink)]},
         @{@"title": @"App stores", @"footer": @"F-Droid, the store of free and open-source apps, is always there. Google services adds microG, an open-source stand-in for Google Play services, and Aurora Store, which installs apps from Google Play; neither is made by Google. A Google account you do not use for anything else is safest. Changes take effect the next time Android starts.",
           @"rows": @[@{@"symbol": @"bag", @"title": @"Google services", @"detail": @"", @"url": @"", @"switch": GoogleServicesKey}]},
         @{@"title": @"Root", @"footer": RootFooter(),
@@ -2187,10 +2191,10 @@ static bool ApkContent(NSData* data) {
             NSString* front = appState == UIApplicationStateActive ? @"" :
                 appState == UIApplicationStateInactive ? @" | app not active" : @" | app in the background";
             if (!UIApplication.sharedApplication.protectedDataAvailable) front = [front stringByAppendingString:@" | device locked"];
-            NSString* report = [NSString stringWithFormat:@"%@ %@ | process %d | thermal %@ → %@%@%@ | pages read from storage %ld, faults %ld | %s\n%@",
+            NSString* report = [NSString stringWithFormat:@"%@ %@ | process %d | thermal %@ → %@%@%@ | pages read from storage %ld, faults %ld | %s | %s\n%@",
                 platform, UIDevice.currentDevice.systemVersion, NSProcessInfo.processInfo.processIdentifier,
                 before, ThermalState(), NSProcessInfo.processInfo.lowPowerModeEnabled ? @" | low power mode" : @"", front,
-                pageIns, long(events.faults), nestvane::prefetch::status().c_str(), [NSString stringWithUTF8String:output.c_str()]];
+                pageIns, long(events.faults), nestvane::prefetch::status().c_str(), nestvane::jit::prepare().c_str(), [NSString stringWithUTF8String:output.c_str()]];
             NSError* error = nil;
             if (![report writeToURL:destination atomically:YES encoding:NSUTF8StringEncoding error:&error])
                 NSLog(@"Unable to export report: %@", error);
@@ -2940,7 +2944,15 @@ int main(int argc, char* argv[]) {
     // The JIT's executable memory is made before anything else runs: on iOS 26 and later the debugger writes
     // it while the app stands still, and must have detached before Android's first fault.
     @autoreleasepool {
-        if ([NSUserDefaults.standardUserDefaults boolForKey:JITKey] && !getenv("NESTVANE_JIT")) setenv("NESTVANE_JIT", "1", 1);
+        // Used when the app was started with a debugger (StikDebug starts it suspended and attaches): no wait
+        // for one. Not on a device whose memory leaves no room for the JIT's view of the code table.
+        // NESTVANE_JIT=0 keeps it off (Xcode on iOS 26 and later, which does not answer its request).
+        [NSUserDefaults.standardUserDefaults registerDefaults:@{JITKey: @YES}];
+        const bool room = NSProcessInfo.processInfo.physicalMemory >= (7ull << 30);
+        if ([NSUserDefaults.standardUserDefaults boolForKey:JITKey] && room && !getenv("NESTVANE_JIT")) {
+            setenv("NESTVANE_JIT", "1", 1);
+            setenv("NESTVANE_JIT_WAIT", "0", 0);
+        }
     }
     nestvane::jit::prepare();
     StartReadAhead();

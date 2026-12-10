@@ -56,16 +56,27 @@ Android's own Settings show Wi-Fi and Bluetooth as off, and Bluetooth cannot be 
 
 ## JIT (optional, needs a debugger)
 
-Apps' own native code (games, Flutter and React Native apps, browsers' engines) normally runs 70 to 90 times slower than the rest of Android, because iOS does not let an app make code of its own. It may when a debugger has attached to it since it started. More → Settings → Speed → **JIT (needs a debugger)** uses that: Nestvane then translates such code on the device and it runs at nearly full speed.
+Apps' own native code (games, Flutter and React Native apps, browsers' engines) normally runs 70 to 90 times slower than the rest of Android, because iOS does not let an app make code of its own. It may when Nestvane was started with a debugger attached. Nestvane then translates such code on the device and it runs at nearly full speed.
 
-- It is off at first and takes effect the next time Nestvane starts. With it on, Nestvane waits up to 5 seconds at the start for a debugger, then starts Android either way; without one it interprets as before. The row shows **Running** when it took effect, or **No debugger at launch**.
+Since 2.6 this needs no switch: open Nestvane from StikDebug and the JIT is used; open it as usual and Nestvane interprets that code as before, with no wait. More → Settings → Speed has:
+
+- **JIT (needs a debugger)**, on at first. The row shows **Running** when Nestvane was opened with a debugger and the JIT is in use, and **Not opened from a debugger** otherwise. Turned off, the JIT is never used.
+- **Open with StikDebug**: opens StikDebug, which asks once (**Enable and Run Script**) and then starts Nestvane with its debugger and its universal script. Close Nestvane first.
+
+What it takes on iOS 26 and later (tried on an iPhone 17 Pro with iOS 27.2.1 and StikDebug 3.2.2):
+
+1. StikDebug installed, with a pairing file, and the LocalDevVPN app connected.
+2. The developer of Nestvane trusted once, in Settings → General → VPN & Device Management: an app that another app starts is refused until then ("Untrusted Developer").
+3. If StikDebug says "Failed to create tunnel … Connection reset by peer", its pairing file is one the device no longer accepts. A new one can be made on a Mac with the phone on its cable, without a prompt on the phone, with pymobiledevice3's `RemotePairingLockdownService`; StikDebug wants the keys `alt_irk`, `identifier`, `private_key` and `public_key`.
+
+On that iPhone 17 Pro, opened from StikDebug, Nestvane reported "JIT: iOS 27, 64 MiB made executable by the debugger, which then detached" and reached Android's home screen in 6.5 s; opened as usual, 6.6 s. Which app code it then translated was not checked on that phone (its Android has no apps of that kind installed); the translation itself is the one of 2.0, tested on an iPad Air.
+
 - It sets aside 64 MB for translated code, which counts as memory in use. At most six Android processes use it at a time; the one in front comes first.
-- Each process that uses it needs its own copy of Nestvane's code table in the address space, about 10 GB of contiguous addresses. An iPhone 14 (6 GB of memory) does not have that much left once Android has started, so there the JIT starts but translates nothing, and the row shows **No room on this device**. An iPad Air (8 GB) has room for several.
-- iOS 17.0 to 17.3: start Nestvane from Xcode (or attach lldb to it) and detach again. On an iPhone 14 with iOS 17.3.1 this starts the JIT, and code it would translate runs correctly, but for the reason above nothing is translated.
-- iOS 26 and later: the debugger has to stay attached for a moment and make the region executable when Nestvane asks (the same request as StikDebug's scripts use), then detach. Tried on an iPad Air with iOS 27 from a Mac, with `tools/jit-attach.sh`; not yet with StikDebug on the device itself.
-- iOS 17.4 to 18: StikDebug on the device should be enough, but this has not been tried yet.
+- Each process that uses it needs its own copy of Nestvane's code table in the address space, about 10 GB of contiguous addresses. A device with less than 7 GB of memory, such as an iPhone 14, does not have that much left once Android has started, so there the JIT stays off.
+- iOS 17.0 to 17.3: start Nestvane from Xcode (or attach lldb to it as it starts) and detach again.
+- Xcode on iOS 26 and later does not answer the JIT's request and stops at it: set `NESTVANE_JIT=0` in the scheme when debugging Nestvane itself.
 
-If an app misbehaves only with the JIT on, turn it off and tell us which app.
+If an app misbehaves only with the JIT, turn it off and tell us which app.
 
 ## Translating an app's libraries on a Mac (experimental)
 

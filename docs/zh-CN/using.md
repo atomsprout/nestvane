@@ -47,16 +47,27 @@ Android 自己的设置里 Wi-Fi 和蓝牙显示为关着，蓝牙打不开：Ne
 
 ## JIT（可选，要调试器）
 
-应用自带的原生代码（游戏、Flutter 和 React Native 应用、浏览器内核）平时比 Android 其他部分慢 70 到 90 倍，因为 iOS 不让应用自己生成代码；但应用启动后有调试器附加过，就可以。More → Settings → Speed → **JIT (needs a debugger)** 用的就是这一点：打开后 Nestvane 在设备上翻译这些代码，跑出接近原生的速度。
+应用自带的原生代码（游戏、Flutter 和 React Native 应用、浏览器内核）平时比 Android 其他部分慢 70 到 90 倍，因为 iOS 不让应用自己生成代码；但 Nestvane 启动时带着调试器就可以。这时 Nestvane 在设备上翻译这些代码，跑出接近原生的速度。
 
-- 默认关，下次启动 Nestvane 时生效。打开后 Nestvane 启动时最多等调试器 5 秒，然后照常启动 Android；没有调试器就和以前一样解释执行。这一行显示 **Running** 表示生效了，**No debugger at launch** 表示没等到调试器。
+2.6 起不用再开开关：从 StikDebug 打开 Nestvane 就用 JIT；照常打开就和以前一样解释执行，也不再多等。More → Settings → Speed 里有：
+
+- **JIT (needs a debugger)**，默认开。从调试器打开、JIT 在用时显示 **Running**，否则显示 **Not opened from a debugger**。关掉后无论怎么打开都不用 JIT。
+- **Open with StikDebug**：打开 StikDebug，它问一次（**Enable and Run Script**），然后带着调试器和通用脚本启动 Nestvane。先把 Nestvane 关掉。
+
+iOS 26 及以后要准备的（在 iOS 27.2.1 的 iPhone 17 Pro、StikDebug 3.2.2 上走通）：
+
+1. 装好 StikDebug，放好配对文件，连上 LocalDevVPN。
+2. 在“设置 → 通用 → VPN 与设备管理”里信任一次 Nestvane 的开发者：没信任时，由别的 App 启动它会被拒绝（“Untrusted Developer”）。
+3. StikDebug 报“Failed to create tunnel … Connection reset by peer”，是它的配对文件设备已经不认了。可以在 Mac 上、手机连着线时用 pymobiledevice3 的 `RemotePairingLockdownService` 重新生成，手机上不弹框；StikDebug 要的键是 `alt_irk`、`identifier`、`private_key`、`public_key`。
+
+在那台 iPhone 17 Pro 上，从 StikDebug 打开时 Nestvane 记下“JIT: iOS 27, 64 MiB made executable by the debugger, which then detached”，6.5 秒到 Android 桌面；照常打开 6.6 秒。之后具体翻译了哪些应用代码，在这台手机上没有查（它的 Android 里没装这类应用）；翻译本身和 2.0 一样，在 iPad Air 上测过。
+
 - 给翻译后的代码留 64 MB，算在占用的内存里。同时最多 6 个 Android 进程用它，前台的优先。
-- 每个用它的进程要在地址空间里有自己的一份 Nestvane 代码表，约 10 GB 连续地址。iPhone 14（6 GB 内存）开机后剩不下这么多，所以在它上面 JIT 能启动、但什么也翻译不了，这一行显示 **No room on this device**。iPad Air（8 GB）上够好几个进程用。
-- iOS 17.0 到 17.3：从 Xcode 启动 Nestvane（或用 lldb 附加），再断开。在 iPhone 14（iOS 17.3.1）上这样能启动 JIT，要翻译的代码也跑得对，但因为上面的原因什么也没翻译。
-- iOS 26 及以后：调试器要多留一会儿，在 Nestvane 请求时把这块区域设成可执行（和 StikDebug 的脚本用的是同一种请求），然后断开。在 iPad Air（iOS 27）上从 Mac 用 `tools/jit-attach.sh` 试过；还没在设备上用 StikDebug 试。
-- iOS 17.4 到 18：设备上的 StikDebug 应该就够，还没试过。
+- 每个用它的进程要在地址空间里有自己的一份 Nestvane 代码表，约 10 GB 连续地址。内存不到 7 GB 的设备（比如 iPhone 14）开机后剩不下这么多，所以在上面 JIT 不开。
+- iOS 17.0 到 17.3：从 Xcode 启动 Nestvane（或在它启动时用 lldb 附加），再断开。
+- iOS 26 及以后用 Xcode 调试 Nestvane 本身时，Xcode 不回应 JIT 的请求，会停在那里：在 scheme 里设 `NESTVANE_JIT=0`。
 
-如果某个应用只在打开 JIT 时出问题，关掉它，并告诉我们是哪个应用。
+如果某个应用只在用 JIT 时出问题，关掉它，并告诉我们是哪个应用。
 
 ## 在 Mac 上翻译应用的库（实验）
 
