@@ -289,13 +289,16 @@ struct Image {
     // The program or its dynamic linker has no translation. Translated libraries must then be
     // interpreted too: native code that returned into the program would not find it.
     bool interpreted = false;
+    // A program without a translation that was loaded where the table of translated code spans
+    // (loadDynamicELF's foreignBias): its executable segments, for the optional JIT.
+    std::vector<std::array<uint64_t, 2>> foreignCode{};
 };
 
 Image loadELF(std::span<const uint8_t> elf, uint64_t bias = 0);
 Image loadDynamicELF(std::span<const uint8_t> elf, std::span<const uint8_t> linker,
                      std::string_view guestFilename,
                      std::string_view interpreterPath = "/system/bin/linker64",
-                     std::vector<std::string> arguments = {}, uint64_t uid = 1000);
+                     std::vector<std::string> arguments = {}, uint64_t uid = 1000, uint64_t foreignBias = 0);
 std::string elfInterpreter(std::span<const uint8_t> elf);
 std::vector<uint8_t> readFile(const std::string& path);
 

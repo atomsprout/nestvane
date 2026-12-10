@@ -413,13 +413,30 @@ void keepOnce(Segment& segment, uint64_t key) {
 
 Image loadDynamicELF(std::span<const uint8_t> elf, std::span<const uint8_t> linker,
                      std::string_view guestFilename, std::string_view interpreterPath,
-                     std::vector<std::string> arguments, uint64_t uid) {
+                     std::vector<std::string> arguments, uint64_t uid, uint64_t foreignBias) {
     // A translated file is loaded where it was translated for, and then its code can run natively.
     const auto* nativeProgram = field<uint16_t>(elf, 16) == 3 ? native::moduleFor(elf) : nullptr;
     const auto* nativeLinker = native::moduleFor(linker);
-    const uint64_t executableBias = nativeProgram ? nativeProgram->base : field<uint16_t>(elf, 16) == 3 ? 0x4000'0000 : 0;
+    // A position-independent program without a translation goes where the caller says (execve, with the
+    // optional JIT: among the addresses for code without a translation, which the table of translated code
+    // spans). Then only the program is interpreted or translated by the JIT, as an app's own libraries are,
+    // and the dynamic linker and the translated libraries it loads run natively.
+    bool foreign = !nativeProgram && nativeLinker && foreignBias && field<uint16_t>(elf, 16) == 3;
+    const uint64_t usualBias = nativeProgram ? nativeProgram->base : field<uint16_t>(elf, 16) == 3 ? 0x4000'0000 : 0;
     const uint64_t interpreterBase = nativeLinker ? nativeLinker->base : 0x6000'0000;
-    auto program = readELF(elf, executableBias, ImageKind::dynamicProgram);
+    auto program = readELF(elf, foreign ? foreignBias : usualBias, ImageKind::dynamicProgram);
+    if (foreign) {
+        // Not where the table does not span: native code that jumped there would read what is no table.
+        uint64_t low = ~uint64_t{0}, high = 0;
+        for (const auto& segment : program.image.segments) {
+            low = std::min(low, segment.address);
+            high = std::max(high, segment.address + segment.mappedSize());
+        }
+        if (low >= high || !native::covers(low, high) || !native::activate(*nativeLinker)) {
+            foreign = false;
+            program = readELF(elf, usualBias, ImageKind::dynamicProgram);
+        }
+    }
     if (program.interpreter != interpreterPath || !program.programHeaders ||
         guestFilename.empty() || guestFilename.front() != '/') {
         throw std::runtime_error("Android executable interpreter or mapped headers do not match the launch profile");
@@ -442,6 +459,15 @@ Image loadDynamicELF(std::span<const uint8_t> elf, std::span<const uint8_t> link
     image.startup = Startup{program.image.entry, interpreterBase, program.programHeaders,
                             program.programHeaderSize, program.programHeaderCount, std::string(guestFilename),
                             std::move(arguments), uid};
+    if (foreign) {
+        for (size_t index = ofLinker; index < image.segments.size(); ++index) {
+            const auto& segment = image.segments[index];
+            if ((segment.flags & executable) && !(segment.flags & writable))
+                image.foreignCode.push_back({segment.address, segment.address + segment.mappedSize()});
+        }
+        image.nativeCode.push_back({nativeLinker->info[0], nativeLinker->info[1]});
+        return image;
+    }
     image.interpreted = !nativeProgram || !nativeLinker || !native::activate(*nativeProgram) || !native::activate(*nativeLinker);
     for (const auto* module : {nativeProgram, nativeLinker})
         if (!image.interpreted) image.nativeCode.push_back({module->info[0], module->info[1]});
@@ -490,7 +516,8 @@ Machine::Machine(const Image& image, const std::shared_ptr<AnonymousBudget>& bud
     if (space && image.interpreted) space->dropCode();
     if (space)
         for (const auto& range : image.nativeCode) space->addCode(range[0], range[1]);
-    if (space && image.nativeCode.size() == 2) space->setLinker(image.nativeCode[1][0], image.nativeCode[1][1]);
+    // The dynamic linker's is the last: after the program's, or alone when the program has no translation.
+    if (space && image.startup && !image.nativeCode.empty()) space->setLinker(image.nativeCode.back()[0], image.nativeCode.back()[1]);
     cpu.pc = image.entry;
     if (image.startup) {
         setupStack(*this, *image.startup);

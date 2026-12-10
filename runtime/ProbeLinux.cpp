@@ -6557,6 +6557,13 @@ static uint64_t freeMappingAddress(const Machine& machine, uint64_t next, uint64
     return candidate <= mappingLimit - length ? candidate : 0;
 }
 
+// Code the optional JIT may translate (Jit.hpp): of an installed app (in its APK or unpacked) or put in
+// /data/local/tmp from a shell.
+static bool appCodePath(const std::string& path) {
+    return path.starts_with("/data/app/") || path.starts_with("/data/data/") || path.starts_with("/data/user/") ||
+           path.starts_with("/data/local/tmp/");
+}
+
 // The lowest free addresses among those set aside for code without a translation, or 0: in the first
 // range, or when it has no room, in the one after WebView's.
 static uint64_t freeForeignAddress(const Machine& machine, uint64_t length, uint64_t low, uint64_t high) {
@@ -6931,11 +6938,7 @@ uint64_t ProbeLinux::map(Machine& machine) {
             // APK or unpacked) or put in /data/local/tmp from a shell, not the few system libraries without a
             // translation, whose processes would take the views of the table that an app's needs (they are
             // few: each is 8 GiB of addresses).
-            const auto appCode = [](const std::string& path) {
-                return path.starts_with("/data/app/") || path.starts_with("/data/data/") || path.starts_with("/data/user/") ||
-                       path.starts_with("/data/local/tmp/");
-            };
-            if (inPlace && !(x[2] & 2) && appCode(fd.path)) {
+            if (inPlace && !(x[2] & 2) && appCodePath(fd.path)) {
                 // Which process matters more, when two want the JIT's views: Android's oom_score_adj.
                 static ProbeLinux* probe = nullptr;
                 static Machine* running = nullptr;
@@ -8939,8 +8942,15 @@ bool ProbeLinux::execProcess(Machine& machine) {
             becomeRoot();
             if (androidLogObserver) androidLogObserver("Nestvane: root granted to uid " + std::to_string(current->process->userIds[1]));
         }
+        // With the optional JIT a program that has no translation (Termux's, one run from /data/local/tmp)
+        // is loaded where the table of translated code spans, so that the JIT may translate it and the
+        // system's libraries it uses run natively. Without the JIT it is interpreted whole, as before:
+        // NESTVANE_EXEC_FOREIGN=1 loads it there all the same (the program itself is then interpreted and
+        // the rest native), =0 never does.
+        static const char* const execForeign = std::getenv("NESTVANE_EXEC_FOREIGN");
+        const bool foreignProgram = native::enabled() && appCodePath(executablePath) && (execForeign ? *execForeign == '1' : jit::active());
         auto image = loadDynamicELF(executableBytes, interpreter->contents(), executablePath, interpreterPath,
-                                    std::move(arguments), userId());
+                                    std::move(arguments), userId(), foreignProgram ? native::foreignLow : 0);
         image.startup->argv0 = argv.empty() ? std::string{} : argv.front();
         // A program with no translation was built by someone else, and may keep values in x25-x28 across a
         // setjmp, which Android's own does not save (fixtures/android17-setjmp.S): it gets a setjmp that
@@ -8974,6 +8984,8 @@ bool ProbeLinux::execProcess(Machine& machine) {
             image.startup->stackSize = std::max(pageSize, pageAlignedLength(stackLimit->second[0]));
         }
         auto replacement = createMachine(image);
+        if (replacement.space)
+            for (const auto& code : image.foreignCode) jit::allow(*replacement.space, code[0], code[1]);
         replacement.cpu.retired = machine.cpu.retired;
         replacement.cpu.output = std::move(machine.cpu.output);
         machine = std::move(replacement);
