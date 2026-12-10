@@ -71,6 +71,7 @@ What it takes on iOS 26 and later (tried on an iPhone 17 Pro with iOS 27.2.1 and
 
 On that iPhone 17 Pro, opened from StikDebug, Nestvane reported "JIT: iOS 27, 64 MiB made executable by the debugger, which then detached" and reached Android's home screen in 6.5 s; opened as usual, 6.6 s. Which app code it then translated was not checked on that phone (its Android has no apps of that kind installed); the translation itself is the one of 2.0, tested on an iPad Air.
 
+- Since 2.5.2 it also covers a program started with `execve` from an app's own files or from `/data/local/tmp`, such as Termux's programs. This was released without a run on a device with the JIT; if a program started from a shell misbehaves only with the JIT, turn the JIT off and tell us.
 - It sets aside 64 MB for translated code, which counts as memory in use. At most six Android processes use it at a time; the one in front comes first.
 - Each process that uses it needs its own copy of Nestvane's code table in the address space, about 10 GB of contiguous addresses. A device with less than 7 GB of memory, such as an iPhone 14, does not have that much left once Android has started, so there the JIT stays off.
 - iOS 17.0 to 17.3: start Nestvane from Xcode (or attach lldb to it as it starts) and detach again.

@@ -63,6 +63,7 @@ iOS 26 及以后要准备的（在 iOS 27.2.1 的 iPhone 17 Pro、StikDebug 3.2.
 在那台 iPhone 17 Pro 上，从 StikDebug 打开时 Nestvane 记下“JIT: iOS 27, 64 MiB made executable by the debugger, which then detached”，6.5 秒到 Android 桌面；照常打开 6.6 秒。之后具体翻译了哪些应用代码，在这台手机上没有查（它的 Android 里没装这类应用）；翻译本身和 2.0 一样，在 iPad Air 上测过。
 
 - 给翻译后的代码留 64 MB，算在占用的内存里。同时最多 6 个 Android 进程用它，前台的优先。
+- 2.5.2 起也管应用自己目录里或 `/data/local/tmp` 里用 `execve` 启动的程序，比如 Termux 的程序。这一项发布前没有在带 JIT 的设备上跑过；如果从 shell 启动的程序只在用 JIT 时出问题，关掉 JIT，并告诉我们。
 - 每个用它的进程要在地址空间里有自己的一份 Nestvane 代码表，约 10 GB 连续地址。内存不到 7 GB 的设备（比如 iPhone 14）开机后剩不下这么多，所以在上面 JIT 不开。
 - iOS 17.0 到 17.3：从 Xcode 启动 Nestvane（或在它启动时用 lldb 附加），再断开。
 - iOS 26 及以后用 Xcode 调试 Nestvane 本身时，Xcode 不回应 JIT 的请求，会停在那里：在 scheme 里设 `NESTVANE_JIT=0`。
