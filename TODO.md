@@ -529,7 +529,7 @@ Termux 挪到 1.28（用户 2026-11-30 定）；为它做的几处通用修复�
 - [x] JIT 在 iPhone 17 Pro 上翻译游戏代码（2026-12-09）：Unciv（libgdx.so）开到选语言界面，13 块 8 KiB（104 KiB 客体代码成 238 KiB）、1 毫秒、拒绝 0、解释回退 0；JIT 运行时每 15 秒把计数写进 Documents/jit-statistics.txt
 - [x] 进 Unciv 游戏后的翻译量（2026-12-09，iCTRL 自动点）：快速开局、走过回合，仍是 13 块 8 KiB，Unciv 的游戏逻辑在 Java 里，原生库 libgdx.so 只有 160 KiB；要看 JIT 的效果得换原生代码多的应用
 - [ ] **JIT 下 Luanti 崩溃**（2026-12-09，iPhone 17 Pro）：点“Install a game”时 AsyncWorker-0 SIGSEGV（fault addr 0xa），不开 JIT 正常。先在 iPad / Mac 上复现，看是翻译错还是线程间的问题
-- [ ] **从 StikDebug 打开时 JIT 自检接连失败**（5 次里后 3 次）：区域由 StikDebug 的脚本准备后，写进去的代码不执行；Mac 的 lldb（逐页写一遍）同时段都正常。对比两边准备区域的做法
+- [ ] **从 StikDebug 打开时 JIT 自检时好时坏**：成败跟区域地址走：0x11dae8000、0x121490000、0x16f6a8000、0x11dc0c000 能用，0x701c794000、0x701f298000 不能（StikDebug 3.2.2 的 universal 脚本准备了，代码却不执行；它解析 x0/x1 也只读 40 位）。Mac 的 lldb 都正常。已改（2026-12-09）：区域在调试器断开前就自检，不行就留着那块、换一块再请求，最后一次让调试器自己分配；日志写区域地址和试过的地址。改后只验证了一次新启动（0x11dc0c000，正常），还没碰上要换块的情况，要再连开十来次确认
 - [ ] JIT 有一次自检失败（“code written there does not run”）：调试器附加、区域也由它处理后断开了，写进去的代码却不执行；当时 StikDebug 的确认框是用户手点的，同时 iCTRL 也在找这个按钮。之后由 iCTRL 点的那次正常。原因没查清，只见过一次
 - [x] JIT 提速（2026-12-09，iPhone 17 Pro）：拷贝的 libcrypto/libz，sha256 8 MiB 解释 725 ms → JIT 80 ms（预先翻译 33），gzip 1460 → 250 ms（190）
 - [ ] JIT 不翻译 execve 直接装的主程序（只在 mmap 路上 `jit::allow`）：在 /data/local/tmp 跑的程序、Termux 一类都还是解释执行

@@ -421,27 +421,56 @@ std::string prepare() {
     if (major >= 26) {
         // TXM: memory the debugger has written once is executable, through any mapping that may execute.
         if (!traced()) return prepared = "JIT: iOS 26 or later needs the debugger still attached when the app starts; interpreting";
-        vm_address_t rx = 0;
-        if (vm_allocate(mach_task_self(), &rx, size, VM_FLAGS_ANYWHERE) != KERN_SUCCESS ||
-            vm_protect(mach_task_self(), rx, size, FALSE, VM_PROT_READ | VM_PROT_EXECUTE) != KERN_SUCCESS)
-            return prepared = "JIT: no address space for the region; interpreting";
-        const uint64_t answered = debuggerRequest(1, rx, size);
-        if (answered && answered != rx) {
-            // A debugger that made memory of its own for it.
-            vm_deallocate(mach_task_self(), rx, size);
-            rx = vm_address_t(answered);
-        }
-        vm_address_t rw = 0;
-        vm_prot_t current = 0, maximum = 0;
-        if (vm_remap(mach_task_self(), &rw, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(), rx, FALSE, &current, &maximum,
-                     VM_INHERIT_NONE) != KERN_SUCCESS ||
-            vm_protect(mach_task_self(), rw, size, FALSE, VM_PROT_READ | VM_PROT_WRITE) != KERN_SUCCESS) {
-            debuggerRequest(0, 0, 0);
-            return prepared = "JIT: no writable view of the region; interpreting";
+        // StikDebug 3.2.2 (universal script, iOS 27.2.1, iPhone 17 Pro) made a region at 0x11dae8000 or
+        // 0x16f6a8000 executable, but not one at 0x701c794000 or 0x701f298000. So each region is tried
+        // while the debugger is still attached; one that does not run is kept aside (so that the next is
+        // somewhere else) and given back at the end. The last try lets the debugger choose the memory.
+        // Its script reads x0 and x1 as 40-bit numbers, so an answer cut to 40 bits is no region.
+        constexpr uint64_t below = 1ull << 40;
+        constexpr int tries = 4;
+        std::vector<std::pair<vm_address_t, vm_size_t>> aside;
+        const auto works = [&](uint8_t* x, uint8_t* w) {
+            return runs(x, w, false) && runs(x + size - hostPage, w + size - hostPage, false);
+        };
+        vm_address_t rx = 0, rw = 0;
+        bool own = false;
+        std::ostringstream tried;
+        for (int attempt = 0; attempt < tries && !rx; ++attempt) {
+            vm_address_t at = 0;
+            const bool debuggers = attempt == tries - 1;
+            if (!debuggers && (vm_allocate(mach_task_self(), &at, size, VM_FLAGS_ANYWHERE) != KERN_SUCCESS ||
+                               vm_protect(mach_task_self(), at, size, FALSE, VM_PROT_READ | VM_PROT_EXECUTE) != KERN_SUCCESS))
+                break;
+            const uint64_t answered = debuggerRequest(1, at, size);
+            vm_address_t got = at;
+            if (answered && answered != at) {
+                if (debuggers || answered != (at & (below - 1))) got = vm_address_t(answered);
+                else got = 0;  // cut to 40 bits
+            }
+            if (debuggers && !answered) got = 0;
+            vm_address_t view = 0;
+            vm_prot_t current = 0, maximum = 0;
+            const bool ok = got && vm_remap(mach_task_self(), &view, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(), got, FALSE,
+                                            &current, &maximum, VM_INHERIT_NONE) == KERN_SUCCESS &&
+                            vm_protect(mach_task_self(), view, size, FALSE, VM_PROT_READ | VM_PROT_WRITE) == KERN_SUCCESS &&
+                            works(reinterpret_cast<uint8_t*>(got), reinterpret_cast<uint8_t*>(view));
+            if (ok) {
+                rx = got, rw = view, own = got != at;
+                if (got != at && at) vm_deallocate(mach_task_self(), at, size);
+                break;
+            }
+            tried << (tried.tellp() ? ", " : "") << "0x" << std::hex << (got ? got : at) << std::dec;
+            if (view) vm_deallocate(mach_task_self(), view, size);
+            if (at) aside.emplace_back(at, size);
         }
         debuggerRequest(0, 0, 0);
+        for (const auto& [at, length] : aside) vm_deallocate(mach_task_self(), at, length);
+        if (!rx) return prepared = "JIT: iOS " + std::to_string(major) + ", the debugger made no region executable (tried " +
+                                   tried.str() + "); interpreting";
         region = {Mode::txm, reinterpret_cast<uint8_t*>(rx), reinterpret_cast<uint8_t*>(rw), size, 0};
-        line << "JIT: iOS " << major << ", " << (size >> 20) << " MiB made executable by the debugger, which then detached";
+        line << "JIT: iOS " << major << ", " << (size >> 20) << " MiB at 0x" << std::hex << uint64_t(rx) << std::dec
+             << (own ? " (the debugger's own)" : "") << " made executable by the debugger, which then detached";
+        if (tried.tellp()) line << " (after regions that did not run: " << tried.str() << ")";
     } else {
         // The debugger only has to have attached once; it detaches by itself (StikDebug) or by hand
         // (lldb's detach). Android must not start before: every fault would stop in the debugger.
