@@ -527,7 +527,9 @@ Termux 挪到 1.28（用户 2026-11-30 定）；为它做的几处通用修复�
 
 - [x] JIT 自动开启（2026-12-09，用户问“能做成自动吗”）：从调试器启动就用，不再等 5 秒；开关默认开，关掉就不用；内存不到 7 GB 的设备不开；Settings 加“Open with StikDebug”（`stikjit://enable-jit?bundle-id=…&script-name=universal.js`）。iPhone 17 Pro（iOS 27.2.1、StikDebug 3.2.2）上从 StikDebug 打开：64 MiB 由调试器设为可执行后断开，6.5 秒到桌面；照常打开 6.6 秒、不用 JIT；iPhone 14 上不开。启动记录的第一行带上 JIT 状态
 - [x] JIT 在 iPhone 17 Pro 上翻译游戏代码（2026-12-09）：Unciv（libgdx.so）开到选语言界面，13 块 8 KiB（104 KiB 客体代码成 238 KiB）、1 毫秒、拒绝 0、解释回退 0；JIT 运行时每 15 秒把计数写进 Documents/jit-statistics.txt
-- [ ] 带 JIT 的应用回归、进游戏后的翻译量没在 iPhone 17 Pro 上跑（要能自动点：iCTRL 运行器还没装到这台）
+- [x] 进 Unciv 游戏后的翻译量（2026-12-09，iCTRL 自动点）：快速开局、走过回合，仍是 13 块 8 KiB，Unciv 的游戏逻辑在 Java 里，原生库 libgdx.so 只有 160 KiB；要看 JIT 的效果得换原生代码多的应用
+- [ ] JIT 有一次自检失败（“code written there does not run”）：调试器附加、区域也由它处理后断开了，写进去的代码却不执行；当时 StikDebug 的确认框是用户手点的，同时 iCTRL 也在找这个按钮。之后由 iCTRL 点的那次正常。原因没查清，只见过一次
+- [ ] 带 JIT 的应用回归没在 iPhone 17 Pro 上跑
 - [ ] 一条命令：给一个 APK 和设备，自动解出 arm64 的库、翻译、用和 Nestvane 同一团队的证书签名、推到设备
 - [ ] 应用的 Java 代码：在 Mac 上用 dex2oat 编译再翻译。试过一次（微信读书），没有形成结论；重新量，有效才放进那条命令
 - [ ] 多个应用自动分配地址（现在固定从 0xf0000000 起，只有约 255 MB，要手动错开）；应用更新后翻译失效要能看出来
