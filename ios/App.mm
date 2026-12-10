@@ -2955,6 +2955,19 @@ int main(int argc, char* argv[]) {
         }
     }
     nestvane::jit::prepare();
+    // While the JIT is in use, what it has translated goes to Documents/jit-statistics.txt every 15 s:
+    // opened from StikDebug, the app has none of the test hooks that write the other reports.
+    if (nestvane::jit::active()) {
+        static dispatch_source_t jitReport = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        dispatch_source_set_timer(jitReport, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), 15 * NSEC_PER_SEC, NSEC_PER_SEC);
+        dispatch_source_set_event_handler(jitReport, ^{
+            const std::string text = nestvane::jit::statistics();
+            NSURL* documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+            [[NSData dataWithBytes:text.data() length:text.size()]
+                writeToURL:[documents URLByAppendingPathComponent:@"jit-statistics.txt"] atomically:YES];
+        });
+        dispatch_resume(jitReport);
+    }
     StartReadAhead();
     nestvane::ProbeLinux::setHostVolumeSource(deviceVolume);
     // Android's codec service decodes H.264 and HEVC with the phone's decoders (NESTVANE_NO_HARDWARE_VIDEO
