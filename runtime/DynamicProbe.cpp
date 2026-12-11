@@ -165,7 +165,8 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
             << duration_cast<milliseconds>(linux.idleTime).count() << " ms asleep in " << linux.idleWaits << " waits; "
             << linux.threadSwitches << " thread switches; " << linux.timerScans << " scans of the threads' timers (" << linux.timerScanVisits << " of "
             << linux.timerScanThreads << " threads looked at) in "
-            << duration_cast<milliseconds>(linux.timerScanTime).count() << " ms; interpreted in place " << inPlaceInstructions
+            << duration_cast<milliseconds>(linux.timerScanTime).count() << " ms; " << linux.hostEventLooks
+            << " waits for a host event begun or looked at again; interpreted in place " << inPlaceInstructions
             << " instructions in " << duration_cast<milliseconds>(inPlaceTime).count() << " ms ("
             << inPlaceInstructions / uint64_t(std::max<int64_t>(1, duration_cast<microseconds>(inPlaceTime).count()))
             << " million a second), " << inPlaceStretched << " of them in stretches after a fault; costliest calls:";

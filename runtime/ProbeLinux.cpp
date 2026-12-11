@@ -9864,12 +9864,30 @@ bool ProbeLinux::waitForHostEvents() {
     // The renderer answers from a thread of its own, usually within tens of microseconds, and there is
     // no notification for it: look again soon, and less often the longer the answer takes. A fixed
     // 2 ms here made every round trip to the renderer cost that much.
+    // One wait that has lasted goes on being looked at less often, up to every 10 ms: up to 2.5.2 the
+    // longest was 2 ms, and a thread that waited for a socket of the host with nothing coming woke the
+    // main loop 500 times a second for it. The time added to an answer stays under a thirtieth of the
+    // time it took to come. This counts for one wait only, known by the thread's call before this one
+    // being the same wait looked at (the call is made again for each look): waits that follow each
+    // other within 4 ms still share the time they began, as before, but only up to 2 ms.
+    // NESTVANE_HOST_WAIT_MAX_US sets the longest time between two looks, for measuring (2000: as before).
     using namespace std::chrono;
     const auto now = steady_clock::now();
-    if (!current->hostWaitBegan || now - current->hostWaitLast > milliseconds(4)) current->hostWaitBegan = now;
+    static const microseconds longest = [] {
+        const char* text = std::getenv("NESTVANE_HOST_WAIT_MAX_US");
+        const long chosen = text ? std::atol(text) : 0;
+        return microseconds(chosen >= 100 && chosen <= 1000000 ? chosen : 10000);
+    }();
+    const bool same = current->hostWaitCall + 1 == current->calls;
+    current->hostWaitCall = current->calls;
+    if (!same) current->hostWaitThis = now;
+    if (!current->hostWaitBegan || (!same && now - current->hostWaitLast > milliseconds(4))) current->hostWaitBegan = now;
     current->hostWaitLast = now;
     const auto waited = duration_cast<microseconds>(now - *current->hostWaitBegan);
-    current->hostEventRetry = now + std::clamp(waited / 4, microseconds(20), microseconds(2000));
+    ++hostEventLooks;
+    const auto soon = std::clamp(waited / 4, microseconds(20), microseconds(2000));
+    const auto lasted = duration_cast<microseconds>(now - current->hostWaitThis);
+    current->hostEventRetry = now + std::max(soon, std::min(longest, lasted / 32));
     return waitForEvents();
 }
 
@@ -13539,6 +13557,7 @@ bool ProbeLinux::syscall(Machine& machine) {
     if (!hostCpuSample) accountGuestCpu();
     auto& x = machine.cpu.x;
     const uint64_t number = x[8];
+    ++current->calls;
     current->hostEventRetry.reset();
     current->idleBinder.reset();
     current->waitingBinder.reset();

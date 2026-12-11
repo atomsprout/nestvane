@@ -141,6 +141,7 @@ struct ProbeLinux {
     uint64_t idleWaits = 0, threadSwitches = 0;
     // The scans of every thread's timers and signals (schedule): how many, and the time they took.
     uint64_t timerScans = 0, timerScanVisits = 0, timerScanThreads = 0;
+    uint64_t hostEventLooks = 0;
     std::chrono::steady_clock::duration timerScanTime{};
     // Hands the current thread's native code to a worker if it has shown to compute for long. The
     // scheduler goes on with other threads and the thread has its next turn when the run has ended.
@@ -540,6 +541,10 @@ private:
         // When this wait for a host event began, and when it was last looked at.
         std::optional<std::chrono::steady_clock::time_point> hostWaitBegan;
         std::chrono::steady_clock::time_point hostWaitLast{};
+        // The system calls this thread has made, the one in which it last waited for a host event, and
+        // when the wait that call belongs to began (a wait is one call made again and again).
+        uint64_t calls = 0, hostWaitCall = 0;
+        std::chrono::steady_clock::time_point hostWaitThis{};
         std::optional<std::chrono::steady_clock::time_point> nextSliceAfter;
         uint64_t nativeTicket = 0;                  // names the run on a worker while wait is native
         std::optional<native::Result> nativeResult; // how that run ended, until the thread has its next turn
