@@ -140,7 +140,7 @@ struct ProbeLinux {
     std::chrono::steady_clock::duration idleTime{};
     uint64_t idleWaits = 0, threadSwitches = 0;
     // The scans of every thread's timers and signals (schedule): how many, and the time they took.
-    uint64_t timerScans = 0;
+    uint64_t timerScans = 0, timerScanVisits = 0, timerScanThreads = 0;
     std::chrono::steady_clock::duration timerScanTime{};
     // Hands the current thread's native code to a worker if it has shown to compute for long. The
     // scheduler goes on with other threads and the thread has its next turn when the run has ended.
@@ -386,12 +386,25 @@ private:
     // what the scheduler and a wake-up look through. Up to 2.0 both went through every thread, most of
     // them waiting for something else: 3 s of the main loop's 44 while an app opened (2026-12-03).
     class WaitField;
+    class DeadlineField;
     struct WaitIndex {
         // Those that can run, by number: the scheduler goes round them in that order. There are few.
         using List = std::vector<std::pair<uint64_t, Thread*>>;
         List open;
         // Those in poll, hundreds, in no order (a wake-up looks at all of them): each knows its place.
         std::vector<WaitField*> pollers;
+        // Those that wait for a signal (sigsuspend) or for their run on a worker to end, in no order;
+        // those whose wait has a time limit (Thread::deadline is set); and those that are to look at a
+        // host event again at a set time (Thread::hostEventRetry). With those that can run these are the
+        // threads the scheduler's look at the timers has something to do for (switchThread), unless a
+        // child's end is to be told to a thread in poll. Up to 2.5.2 it went through every thread, most
+        // of them in a futex or in poll with no time limit.
+        // The timed ones are in the order of their times: the look takes those whose time has come and
+        // the time of the first that has not, and leaves the rest alone.
+        std::vector<WaitField*> others;
+        using Timed = std::multimap<std::chrono::steady_clock::time_point, DeadlineField*>;
+        Timed timed, retries;
+        static bool other(Wait wait) { return wait == Wait::signalSuspend || wait == Wait::native; }
         static List::iterator place(List& list, uint64_t tid) {
             return std::lower_bound(list.begin(), list.end(), tid, [](const auto& entry, uint64_t value) { return entry.first < value; });
         }
@@ -425,10 +438,57 @@ private:
         }
         uint64_t tid = 0;
         Thread* thread = nullptr;
-        size_t slot = 0; // among the pollers
+        size_t slot = 0; // among the pollers or the others
     private:
         Wait value = Wait::none;
         WaitIndex* index = nullptr;
+    };
+    // A thread's deadline, kept in the index's list of timed waits while it is set.
+    class DeadlineField {
+    public:
+        using Time = std::chrono::steady_clock::time_point;
+        explicit DeadlineField(WaitIndex::Timed WaitIndex::* in) : list(in) {}
+        DeadlineField(const DeadlineField& other) : value(other.value), list(other.list) {}
+        ~DeadlineField() { leave(); }
+        DeadlineField& operator=(const DeadlineField& other) { return *this = other.value; }
+        DeadlineField& operator=(const std::optional<Time>& time) {
+            if (time == value) return *this;
+            leave();
+            value = time;
+            enter();
+            return *this;
+        }
+        DeadlineField& operator=(Time time) { return *this = std::optional<Time>(time); }
+        DeadlineField& operator=(std::nullopt_t) { reset(); return *this; }
+        void reset() { leave(); value.reset(); }
+        explicit operator bool() const { return value.has_value(); }
+        bool has_value() const { return value.has_value(); }
+        const Time& operator*() const { return *value; }
+        operator const std::optional<Time>&() const { return value; }
+        void bind(WaitIndex& in, Thread* owner) {
+            leave();
+            index = &in;
+            thread = owner;
+            enter();
+        }
+        // After the index's lists were emptied: this field is in none of them.
+        void forget() { listed = false; }
+        Thread* thread = nullptr;
+    private:
+        void enter() {
+            if (!index || !value) return;
+            at = (index->*list).emplace(*value, this);
+            listed = true;
+        }
+        void leave() {
+            if (listed) (index->*list).erase(at);
+            listed = false;
+        }
+        std::optional<Time> value;
+        WaitIndex::Timed WaitIndex::* list;
+        WaitIndex* index = nullptr;
+        WaitIndex::Timed::iterator at{};
+        bool listed = false;
     };
     struct Process;
     struct WritableFile;
@@ -474,9 +534,9 @@ private:
         std::shared_ptr<Process> futexAddressSpace;
         uint32_t futexMask = 0, ioPriority = 0;
         int nice = 0;
-        std::optional<std::chrono::steady_clock::time_point> deadline;
+        DeadlineField deadline{&WaitIndex::timed};
         std::optional<std::chrono::nanoseconds> realtimeWaitDeadline;
-        std::optional<std::chrono::steady_clock::time_point> hostEventRetry;
+        DeadlineField hostEventRetry{&WaitIndex::retries};
         // When this wait for a host event began, and when it was last looked at.
         std::optional<std::chrono::steady_clock::time_point> hostWaitBegan;
         std::chrono::steady_clock::time_point hostWaitLast{};
@@ -1437,6 +1497,9 @@ inline void ProbeLinux::WaitIndex::add(Wait wait, WaitField& field) {
     } else if (wait == Wait::poll) {
         field.slot = pollers.size();
         pollers.push_back(&field);
+    } else if (other(wait)) {
+        field.slot = others.size();
+        others.push_back(&field);
     }
 }
 inline void ProbeLinux::WaitIndex::remove(Wait wait, WaitField& field) {
@@ -1447,6 +1510,10 @@ inline void ProbeLinux::WaitIndex::remove(Wait wait, WaitField& field) {
         pollers[field.slot] = pollers.back();
         pollers[field.slot]->slot = field.slot;
         pollers.pop_back();
+    } else if (other(wait) && field.slot < others.size() && others[field.slot] == &field) {
+        others[field.slot] = others.back();
+        others[field.slot]->slot = field.slot;
+        others.pop_back();
     }
 }
 

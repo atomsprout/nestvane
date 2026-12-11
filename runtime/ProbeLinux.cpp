@@ -521,6 +521,8 @@ ProbeLinux::ProbeLinux(uint64_t pid, uint64_t uid, uint64_t memoryLimit)
       anonymousBudget(std::make_shared<AnonymousBudget>(AnonymousBudget{0, 0, 32 * memoryLimit, memoryLimit})),
       current(&threads[pid]), currentTid(pid), nextTid(pid + 1) {
     current->wait.bind(waitIndex, pid, current);
+    current->deadline.bind(waitIndex, current);
+    current->hostEventRetry.bind(waitIndex, current);
     current->process = std::make_shared<Process>();
     current->process->id = pid;
     nativeMemory = pageSize == GuestSpace::page && (std::getenv("NESTVANE_NATIVE_MEMORY") || native::enabled());
@@ -7516,13 +7518,13 @@ bool ProbeLinux::switchThread(Machine& machine, std::chrono::steady_clock::time_
         refreshHold();
         nextDeadline = refreshTimers(now);
         fireAlarms(now, nextDeadline);
-        for (auto& [tid, thread] : threads) {
+        const auto scanThread = [&](uint64_t tid, Thread& thread) {
             const auto wait = thread.wait;
             if (wait == Wait::native) {
                 // A signal for it is delivered at its next turn, which has to come soon then.
                 if (!thread.pendingSignals.empty() || !thread.process->pendingSignals.empty())
                     native::recall(thread.nativeTicket, false);
-                continue;
+                return;
             }
             if (wait == Wait::signalSuspend) {
                 auto& child = thread.process->childSignal;
@@ -7590,28 +7592,98 @@ bool ProbeLinux::switchThread(Machine& machine, std::chrono::steady_clock::time_
                     nextDeadline = thread.deadline;
                 }
             }
-            if (thread.wait != Wait::none) continue;
+            if (thread.wait != Wait::none) return;
             if (thread.nextSliceAfter && *thread.nextSliceAfter > now) {
                 if (!nextDeadline || *thread.nextSliceAfter < *nextDeadline)
                     nextDeadline = thread.nextSliceAfter;
-                continue;
+                return;
             }
             thread.nextSliceAfter.reset();
             // A held app is not one that can run: the wait is until the hold ends at the latest.
             if (held(thread)) {
                 if (!nextDeadline || appsHeldUntil < *nextDeadline) nextDeadline = appsHeldUntil;
-                continue;
+                return;
             }
             runnable = true;
+        };
+        // Only the threads there can be something to do for: those that can run, those that wait for a
+        // signal or for a worker, those whose wait has a time limit or a time to look again, and those
+        // in poll whose process has a child's end to tell, in the order of their numbers as before (the
+        // first that can take a child's SIGCHLD gets it). For the others, in a futex, a signal wait or
+        // poll with no time limit, waiting for a lock on a file, suspended or ended, the look does
+        // nothing. NESTVANE_TEST_FULL_TIMER_SCAN=1 goes through every thread, as up to
+        // 2.5.2, for comparing.
+        static const bool fullScan = std::getenv("NESTVANE_TEST_FULL_TIMER_SCAN");
+        timerScanThreads += threads.size();
+        if (fullScan) {
+            timerScanVisits += threads.size();
+            for (auto& [tid, thread] : threads) scanThread(tid, thread);
+        } else {
+            static std::vector<std::pair<uint64_t, Thread*>> visit;
+            visit.clear();
+            for (const auto& entry : waitIndex.open) visit.push_back(entry);
+            for (const WaitField* field : waitIndex.others) visit.emplace_back(field->tid, field->thread);
+            // Of the timed waits those whose time has come, and the time of the first that has not: a
+            // deadline counts for a thread in poll, asleep, in a futex or in a signal wait, a time to look
+            // again for one in poll (a thread that runs may still carry one from its last wait).
+            std::optional<steady_clock::time_point> firstLater;
+            const auto due = [&](const WaitIndex::Timed& timed, bool pollOnly) {
+                for (const auto& [time, field] : timed) {
+                    const Wait wait = field->thread->wait;
+                    if (!(wait == Wait::poll || (!pollOnly && (wait == Wait::sleep || wait == Wait::futex || wait == Wait::futexPi || wait == Wait::signal))))
+                        continue;
+                    if (time > now) {
+                        if (!firstLater || time < *firstLater) firstLater = time;
+                        break;
+                    }
+                    visit.emplace_back(field->thread->wait.tid, field->thread);
+                }
+            };
+            due(waitIndex.timed, false);
+            due(waitIndex.retries, true);
+            if (firstLater && (!nextDeadline || *firstLater < *nextDeadline)) nextDeadline = firstLater;
+            // A child's end that a thread in poll may be told of: then the threads in poll of that process.
+            static std::vector<const Process*> told;
+            told.clear();
+            for (const auto& [id, process] : processes)
+                if (process->childSignal && process->signalActions[sigChild][0] > 1 && process->context != "u:r:zygote:s0")
+                    told.push_back(process);
+            if (!told.empty())
+                for (const WaitField* field : waitIndex.pollers)
+                    if (std::ranges::find(told, field->thread->process.get()) != told.end()) visit.emplace_back(field->tid, field->thread);
+            std::sort(visit.begin(), visit.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            visit.erase(std::unique(visit.begin(), visit.end()), visit.end());
+            timerScanVisits += visit.size();
+            for (const auto& [tid, thread] : visit) scanThread(tid, *thread);
         }
         // The index against the threads themselves, now and then: a difference would leave a thread
         // never run or never woken, so it is said and put right.
         static uint64_t scans = 0;
         if (!(++scans & 1023)) {
-            size_t open = 0, pollers = 0;
+            size_t open = 0, pollers = 0, others = 0, timed = 0, retries = 0;
             for (const auto& [tid, thread] : threads) {
                 open += thread.wait == Wait::none;
                 pollers += thread.wait == Wait::poll;
+                others += WaitIndex::other(thread.wait);
+                timed += thread.deadline.has_value();
+                retries += thread.hostEventRetry.has_value();
+            }
+            if (others != waitIndex.others.size() || timed != waitIndex.timed.size() || retries != waitIndex.retries.size()) {
+                if (androidLogObserver)
+                    androidLogObserver("Nestvane: the index of waiting threads was wrong (" + std::to_string(waitIndex.others.size()) + "/" +
+                                       std::to_string(others) + " for a signal or a worker, " + std::to_string(waitIndex.timed.size()) + "/" +
+                                       std::to_string(timed) + " timed, " + std::to_string(waitIndex.retries.size()) + "/" +
+                                       std::to_string(retries) + " to look again); rebuilt");
+                waitIndex.others.clear();
+                waitIndex.timed.clear();
+                waitIndex.retries.clear();
+                for (auto& [tid, thread] : threads) {
+                    thread.deadline.forget();
+                    thread.hostEventRetry.forget();
+                    if (WaitIndex::other(thread.wait)) waitIndex.add(thread.wait, thread.wait);
+                    thread.deadline.bind(waitIndex, &thread);
+                    thread.hostEventRetry.bind(waitIndex, &thread);
+                }
             }
             if (open != waitIndex.open.size() || pollers != waitIndex.pollers.size()) {
                 if (androidLogObserver)
@@ -7620,7 +7692,8 @@ bool ProbeLinux::switchThread(Machine& machine, std::chrono::steady_clock::time_
                                        std::to_string(pollers) + " in poll); rebuilt");
                 waitIndex.open.clear();
                 waitIndex.pollers.clear();
-                for (auto& [tid, thread] : threads) waitIndex.add(thread.wait, thread.wait);
+                for (auto& [tid, thread] : threads)
+                    if (!WaitIndex::other(thread.wait)) waitIndex.add(thread.wait, thread.wait);
             }
         }
     };
@@ -7785,6 +7858,8 @@ bool ProbeLinux::cloneThread(Machine& machine) {
     child.name = current->name;
     const auto added = threads.emplace(nextTid, std::move(child)).first;
     added->second.wait.bind(waitIndex, nextTid, &added->second);
+    added->second.deadline.bind(waitIndex, &added->second);
+    added->second.hostEventRetry.bind(waitIndex, &added->second);
     x[0] = nextTid++;
     sliceEnd = cpu.retired; // Give the new runnable task a turn.
     return true;
@@ -8113,6 +8188,8 @@ bool ProbeLinux::forkProcess(Machine& machine) {
     if (!wrote) { x[0] = uint64_t(-14); return true; }
     const auto task = threads.emplace(nextTid, std::move(child)).first;
     task->second.wait.bind(waitIndex, nextTid, &task->second);
+    task->second.deadline.bind(waitIndex, &task->second);
+    task->second.hostEventRetry.bind(waitIndex, &task->second);
     processes.emplace(nextTid, task->second.process.get());
     x[0] = nextTid++;
     sliceEnd = cpu.retired;

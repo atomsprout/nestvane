@@ -163,7 +163,8 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
         out << "  host thread time: " << duration_cast<milliseconds>(syscallTime).count() << " ms in system calls, "
             << duration_cast<milliseconds>(scheduleTime).count() << " ms in the scheduler, of which "
             << duration_cast<milliseconds>(linux.idleTime).count() << " ms asleep in " << linux.idleWaits << " waits; "
-            << linux.threadSwitches << " thread switches; " << linux.timerScans << " scans of the threads' timers in "
+            << linux.threadSwitches << " thread switches; " << linux.timerScans << " scans of the threads' timers (" << linux.timerScanVisits << " of "
+            << linux.timerScanThreads << " threads looked at) in "
             << duration_cast<milliseconds>(linux.timerScanTime).count() << " ms; interpreted in place " << inPlaceInstructions
             << " instructions in " << duration_cast<milliseconds>(inPlaceTime).count() << " ms ("
             << inPlaceInstructions / uint64_t(std::max<int64_t>(1, duration_cast<microseconds>(inPlaceTime).count()))
