@@ -10,4 +10,5 @@ post that uses them. To change the words on a figure, edit its page and render i
 ```
 
 The window height is the figure's height: 860 for the timeline, 610 for the boot chart, 790 for the
-architecture, 700 for the registers and 760 for the two sheets of screenshots.
+architecture, 700 for the registers, 760 for the two sheets of screenshots and 700 for the start times
+from 1.25 to 2.6 (`boot-1-25-to-2-6.html`).
