@@ -96,6 +96,12 @@ for the app** gives that code the system it expects.
   file you keep where you like; Restore Android puts one back.
 - **The device's storage.** Android's Storage page shows the size of the volume Nestvane is on and what is free on it.
 - **Clearing background apps.** Touch and hold Home in Nestvane's bar to close the apps in the background.
+- **An optional JIT for apps' own native code** (2.0, and without a switch since 2.5.1). Open Nestvane from StikDebug, or with
+  a debugger attached, on a device with at least 7 GB of memory (iPad Air M3, iPhone 17 Pro), and the native code
+  an app brings is translated on the device instead of interpreted. Opened as usual, nothing changes.
+  [docs/using.md](docs/using.md#jit-optional-needs-a-debugger) has the details.
+- **Little work while nothing happens** (2.6). Left at the home screen, Nestvane's main loop wakes about 140 times
+  a second on an iPhone 14, down from about 450.
 - **A tablet's layout on an iPad.** Android is laid out as on a tablet there, with a taskbar and two panes in Settings;
   a switch in the app's Settings gives the phone's layout instead.
 
@@ -108,7 +114,8 @@ for the app** gives that code the system it expects.
   one-line Python sum to a million takes about 15 seconds; installing Python with `pkg` took about 35 minutes, most of it
   Python compiling its own library.
 - **Apps with heavy native code are slow**: an app's own native libraries are interpreted, now about twice as fast
-  as before and on a core of their own, but still far from native speed.
+  as before and on a core of their own, but still far from native speed. The optional JIT (above) translates them
+  on devices with at least 7 GB of memory.
 
 [docs/status.md](docs/status.md) has the full list with the measurements behind it.
 
@@ -158,18 +165,23 @@ Version 1.25, on an iPhone 14 (iOS 17.3.1) unless noted. The running record, wit
 1.26 and 1.27 measured level with these: 7.3 s to the launcher on the iPhone 14 (1.26), 7.6 s on the iPad Air (1.27).
 1.28 is faster on the iPad Air: 6.5 s (6504 ms, with 38 apps).
 
+Since then, by `tools/boot-check.sh` (the median of the starts after the first; the bar each release has to clear is in
+[`results/boot-baseline.txt`](results/boot-baseline.txt)): 7.5 s on the iPhone 14 (2.1), 5.6 s on the iPad Air (2.0) and
+5.6 s on the iPhone 17 Pro (2.4). 2.6 measured 8.0 s on the iPhone 14, which counts as level (within 10%), with 2.3 GB
+of memory at the home screen and up to 3.0 GB with seven apps opened in turn. The download is 1.46 GB (2.6).
+
 ## Requirements
 
-- iOS 17 or later, on an iPhone or iPad with at least 6 GB of memory. Tested on iPhone 14 (iOS 17), iPhone 15 Pro, iPhone 17 Pro and iPad Air (M3).
-- Android needs about 2.5–2.7 GB of memory, more than an iPhone 11 gives one app.
-- Start times: 6.8 seconds on an iPhone 17 Pro, 7.2 on an iPhone 14 and 7.5 on an iPad Air (M3), all with 1.25; the iPhone 15 Pro was last measured at about 8 seconds, on an earlier version.
+- iOS 17 or later, on an iPhone or iPad with at least 6 GB of memory. Tested on iPhone 14 (iOS 17), iPhone 17 Pro and iPad Air (M3); the iPhone 15 Pro was tested up to 1.25.
+- Android needs about 2.3–3 GB of memory, more than an iPhone 11 gives one app.
+- Start times: about 5.6 seconds on an iPhone 17 Pro and on an iPad Air (M3), and 7.5 to 8 on an iPhone 14 (2.x); the iPhone 15 Pro was last measured at about 8 seconds, on an earlier version.
 - The [releases](https://github.com/atomsprout/nestvane/releases) carry an IPA with no signature. You sign it
   with your own Apple developer identity; [docs/installing.md](docs/installing.md) says how, and which
   sideloading tools there are. Nestvane is not on the App Store.
 - **A paid Apple Developer Program membership (US$99 a year) is needed.** The app must be signed with two
   capabilities, Extended Virtual Addressing and Increased Memory Limit. A free Apple ID does not get the first;
   without it Android takes more than five minutes to start, and since 1.27 the app says so when it opens. A way for people without a developer account to run
-  Nestvane does not exist yet.
+  Nestvane is not planned (decided in December 2026): no free-Apple-ID mode, no TrollStore package and no iOS 16.
 
 ## Building
 

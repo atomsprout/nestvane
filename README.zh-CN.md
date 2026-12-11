@@ -76,6 +76,8 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
 - **备份 Android**：More 菜单里的“Back Up Android”把 Android 的应用、应用数据和设置存成一个文件，放在你选的地方；“Restore Android”再放回去。
 - **清理后台**：长按 Nestvane 底栏的 Home 键，结束后台的应用、释放内存。
 - **设备的存储**：Android 的“存储空间”显示 Nestvane 所在卷的大小和剩余空间。
+- **可选的 JIT，给应用自带的原生代码用**（2.0；2.5.1 起不用开关）：在内存不少于 7 GB 的设备上（iPad Air M3、iPhone 17 Pro）从 StikDebug 打开 Nestvane，或者带着调试器启动，应用自带的原生代码就在设备上翻译，不再解释执行。照常打开则一切照旧。详见 [docs/zh-CN/using.md](docs/zh-CN/using.md)。
+- **没事可做时少干活**（2.6）：停在桌面时，iPhone 14 上主循环每秒醒约 140 次，原来约 450 次。
 - **iPad 上的平板布局**：在 iPad 上 Android 按平板的方式排版，带任务栏，Settings 分两栏；App 的 Settings 里有开关可以换回手机的布局。
 
 ## 现在还不能做什么
@@ -83,7 +85,7 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
 - **iOS 26.2 之前的 VP9、VP8 和 AV1 交给系统解码，以及所有硬件编码**：这些仍是软件做的。
 - **Google 自己的应用和 Play 服务**不带，这是 AOSP。打开 microG 后它可以替代 Play 服务，依赖它的应用有可能用起来，试过的还不多。
 - **Termux 装的程序很慢**：它们都没有翻译，全部解释执行。一行 Python 从 0 加到一百万要约 15 秒；用 `pkg` 装 Python 约 35 分钟，大半是 Python 编译它自己的库。
-- **自带大量原生代码的应用很慢**：应用自己的原生库是解释执行的，比以前快了约一倍，也能用上单独的核，但离原生的速度还很远。
+- **自带大量原生代码的应用很慢**：应用自己的原生库是解释执行的，比以前快了约一倍，也能用上单独的核，但离原生的速度还很远。内存不少于 7 GB 的设备上可以用上面说的可选 JIT 来翻译。
 
 完整的清单和背后的测量数据见 [docs/zh-CN/status.md](docs/zh-CN/status.md)。
 
@@ -131,15 +133,17 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
 
 1.26 和 1.27 测出来和这些持平：iPhone 14 上 7.3 秒到桌面（1.26），iPad Air 上 7.6 秒（1.27）。1.28 在 iPad Air 上更快：6.5 秒（6504 毫秒，装 38 个应用）。
 
+之后按 `tools/boot-check.sh` 测（第一次之后各次的中位数，每次发版要过的线在 [`results/boot-baseline.txt`](results/boot-baseline.txt)）：iPhone 14 上 7.5 秒（2.1），iPad Air 上 5.6 秒（2.0），iPhone 17 Pro 上 5.6 秒（2.4）。2.6 在 iPhone 14 上是 8.0 秒，在 10% 以内算持平；到桌面时内存 2.3 GB，轮流开七个应用时最多 3.0 GB。下载大小 1.46 GB（2.6）。
+
 ## 运行要求
 
-- iOS 17 及以上，内存不少于 6 GB 的 iPhone 或 iPad。在 iPhone 14（iOS 17）、iPhone 15 Pro、iPhone 17 Pro 和 iPad Air（M3）上测试过。
-- Android 需要约 2.5–2.7 GB 内存，超过 iPhone 11 给单个 App 的上限。
-- 开机时间：iPhone 17 Pro 上 6.8 秒，iPhone 14 上 7.2 秒，iPad Air（M3）上 7.5 秒（都是 1.25）；iPhone 15 Pro 上一次测是约 8 秒，在更早的版本上。
+- iOS 17 及以上，内存不少于 6 GB 的 iPhone 或 iPad。在 iPhone 14（iOS 17）、iPhone 17 Pro 和 iPad Air（M3）上测试；iPhone 15 Pro 测到 1.25。
+- Android 需要约 2.3–3 GB 内存，超过 iPhone 11 给单个 App 的上限。
+- 开机时间：iPhone 17 Pro 和 iPad Air（M3）上约 5.6 秒，iPhone 14 上 7.5–8 秒（2.x）；iPhone 15 Pro 上一次测是约 8 秒，在更早的版本上。
 - [Releases](https://github.com/atomsprout/nestvane/releases) 里有一个不带签名的 IPA，需要用你自己的 Apple 开发者身份签名，
   做法和可用的侧载工具见 [docs/zh-CN/installing.md](docs/zh-CN/installing.md)。Nestvane 没有上架 App Store。
 - **需要付费的 Apple Developer Program 会员（每年 99 美元）。** App 签名时必须带上两项能力：Extended Virtual Addressing
-  和 Increased Memory Limit。前一项免费的 Apple ID 拿不到；没有它，Android 启动要五分钟以上，1.27 起 App 一打开就会提示。没有开发者账号的人目前还没有办法运行 Nestvane。
+  和 Increased Memory Limit。前一项免费的 Apple ID 拿不到；没有它，Android 启动要五分钟以上，1.27 起 App 一打开就会提示。没有开发者账号的人运行 Nestvane 的办法不打算做了（2026 年 12 月决定）：不做免费 Apple ID 模式，不发 TrollStore 包，不支持 iOS 16。
 
 ## 构建
 

@@ -18,7 +18,7 @@
 
 **需要付费的 Apple Developer Program 会员（每年 99 美元），免费的 Apple ID 不够用。** Extended Virtual Addressing 只提供给付费的开发者账号。没有它，Nestvane 预留不出翻译后的代码所需的地址空间，
 只能退回逐条解释执行。我们试过：在 iPhone 15 Pro 上不带这两项能力签名，Android 五分钟后仍没有到桌面，而带上它们时约 10 秒。
-用免费 Apple ID 签名的 App 还会在 7 天后失效。
+用免费 Apple ID 签名的 App 还会在 7 天后失效。免费 Apple ID 模式、TrollStore 包和 iOS 16 都不打算做（2026 年 12 月决定）。
 
 ## 安装的几种方式
 
