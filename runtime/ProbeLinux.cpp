@@ -1,5 +1,6 @@
 #include "ProbeLinux.hpp"
 #include "NativeCode.hpp"
+#include "StallWatch.hpp"
 #include "Jit.hpp"
 #include <mach-o/dyld.h>
 #include <fcntl.h>
@@ -7792,6 +7793,7 @@ bool ProbeLinux::switchThread(Machine& machine, std::chrono::steady_clock::time_
             std::this_thread::sleep_until(wake);
         }
         collectNative(machine);
+        stall::turn();
         const auto woke = steady_clock::now();
         idleTime += woke - now;
         ++idleWaits;
@@ -13558,6 +13560,7 @@ bool ProbeLinux::syscall(Machine& machine) {
     auto& x = machine.cpu.x;
     const uint64_t number = x[8];
     ++current->calls;
+    stall::call(number, processId(), threadId());
     current->hostEventRetry.reset();
     current->idleBinder.reset();
     current->waitingBinder.reset();

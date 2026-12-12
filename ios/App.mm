@@ -19,6 +19,7 @@
 #include "IOSCamera.hpp"
 #include "IOSVideoDecoder.hpp"
 #include "Jit.hpp"
+#include "StallWatch.hpp"
 #include "Validation.hpp"
 
 static void StartReadAhead();
@@ -1645,6 +1646,8 @@ static void AskForRoot(NSString* name) {
         }]];
         [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
+    } else {
+        [self tellOfStallReport];
     }
     // NESTVANE_TEST_BACKUP=export writes a backup to backup-test.aar in Documents before Android
     // starts, and =import restores that file; what came of it is in backup-test.txt.
@@ -1679,6 +1682,44 @@ static void AskForRoot(NSString* name) {
     self.run.accessibilityLabel = label;
     // While Android runs there is no button in the bar that stops it: that is in the menu.
     self.run.hidden = [symbol isEqualToString:@"stop.fill"];
+}
+
+// The reports the main loop's watchdog left (runtime/StallWatch.hpp), oldest first. Only the last
+// five are kept.
+static NSArray<NSURL*>* StallReports() {
+    NSFileManager* manager = NSFileManager.defaultManager;
+    NSURL* documents = [manager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSMutableArray<NSURL*>* reports = [NSMutableArray array];
+    for (NSString* name in [[manager contentsOfDirectoryAtPath:documents.path error:nil] sortedArrayUsingSelector:@selector(compare:)])
+        if ([name hasPrefix:@"stall-"] && [name hasSuffix:@".txt"]) [reports addObject:[documents URLByAppendingPathComponent:name]];
+    while (reports.count > 5) {
+        [manager removeItemAtURL:reports.firstObject error:nil];
+        [reports removeObjectAtIndex:0];
+    }
+    return reports;
+}
+
+// At a launch after Android stood still for good: say so once, and offer the report. A stall that
+// passed by itself leaves its file too, but is not told of.
+- (void)tellOfStallReport {
+    static NSString* const toldKey = @"StallReportTold";
+    NSURL* report = StallReports().lastObject;
+    if (!report || [[NSUserDefaults.standardUserDefaults stringForKey:toldKey] isEqualToString:report.lastPathComponent]) return;
+    NSString* text = [NSString stringWithContentsOfURL:report encoding:NSUTF8StringEncoding error:nil];
+    if (![text containsString:@(nestvane::stall::lastingMark)]) return;
+    [NSUserDefaults.standardUserDefaults setObject:report.lastPathComponent forKey:toldKey];
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Android Stood Still Last Time"
+        message:@"Nestvane stopped running Android for more than half a minute and wrote down where it was. "
+                 "The report helps find the cause: it has the stacks of Nestvane's threads and what Android's threads "
+                 "were waiting for. It can name your apps: read it before you share it."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Not Now" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Share Report…" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+        UIActivityViewController* share = [[UIActivityViewController alloc] initWithActivityItems:@[report] applicationActivities:nil];
+        share.popoverPresentationController.sourceView = self.more;
+        [self presentViewController:share animated:YES completion:nil];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 // Export Diagnostics, for when Android seems frozen: what the runtime and Android say of where they
@@ -1736,6 +1777,11 @@ static void AskForRoot(NSString* name) {
                 if (data.length > most) data = [data subdataWithRange:NSMakeRange(data.length - most, most)];
                 NSString* body = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"(not text)";
                 [text appendFormat:@"\n== %@\n%@\n", name, body];
+            }
+            // The last time the main loop stood still, if it ever did (runtime/StallWatch.hpp).
+            if (NSURL* stall = StallReports().lastObject) {
+                if (NSString* body = [NSString stringWithContentsOfURL:stall encoding:NSUTF8StringEncoding error:nil])
+                    [text appendFormat:@"\n== %@\n%@\n", stall.lastPathComponent, body];
             }
             [format setDateFormat:@"yyyyMMdd-HHmmss"];
             NSURL* file = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:
@@ -2175,6 +2221,16 @@ static bool ApkContent(NSData* data) {
         [documents.path writeToURL:[documents URLByAppendingPathComponent:@"documents-path.txt"] atomically:YES
                           encoding:NSUTF8StringEncoding error:nil];
         NSURL* outputURL = [documents URLByAppendingPathComponent:@"validation.txt"];
+        // The watchdog of the main loop writes its reports here (runtime/StallWatch.hpp).
+        nestvane::stall::setDirectory(documents.path.UTF8String);
+        {
+            utsname system{};
+            uname(&system);
+            NSDictionary* info = NSBundle.mainBundle.infoDictionary;
+            nestvane::stall::setHead([NSString stringWithFormat:@"Nestvane %@ (%@), iOS %@, %s, %.0f GB of memory\n",
+                info[@"CFBundleShortVersionString"], info[@"CFBundleVersion"], UIDevice.currentDevice.systemVersion,
+                system.machine, std::round(NSProcessInfo.processInfo.physicalMemory / 1e9)].UTF8String);
+        }
         const auto exportReport = [&](NSURL* destination, const std::string& output) {
             // Low Power Mode slows the processor by well over a third: a start measured in it says nothing
             // (tools/boot-check.sh refuses one).

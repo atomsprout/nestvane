@@ -8,7 +8,7 @@ xcrun clang++ -O3 -DNDEBUG -std=c++20 -Wall -Wextra -Werror -Iruntime \
 generated/validate generated/guests
 
 xcrun clang++ -O2 -std=c++20 -Wall -Wextra -Werror -Iruntime \
-    runtime/Runtime.cpp runtime/GuestSpace.cpp runtime/Jit.cpp runtime/JitTranslate.cpp runtime/NativeCode.cpp runtime/NativeEntry.S runtime/NoNativeCode.cpp runtime/AArch64.cpp runtime/FastPath.cpp runtime/ProbeLinux.cpp runtime/ProbeData.cpp runtime/ProbeBinder.cpp runtime/ProbeKernelSu.cpp \
+    runtime/Runtime.cpp runtime/GuestSpace.cpp runtime/Jit.cpp runtime/JitTranslate.cpp runtime/NativeCode.cpp runtime/NativeEntry.S runtime/NoNativeCode.cpp runtime/AArch64.cpp runtime/FastPath.cpp runtime/ProbeLinux.cpp runtime/StallWatch.cpp runtime/ProbeData.cpp runtime/ProbeBinder.cpp runtime/ProbeKernelSu.cpp \
     runtime/Ext4.cpp tools/no-aot.cpp tools/validate-boot-abi.cpp \
     -lsqlite3 -lresolv -o generated/validate-boot-abi
 generated/validate-boot-abi
@@ -28,6 +28,11 @@ generated/validate-vector-instructions
 xcrun clang++ -O2 -std=c++20 -Wall -Wextra -Werror -Iruntime \
     tools/validate-dns-proxy.cpp -o generated/validate-dns-proxy
 generated/validate-dns-proxy
+
+# The main loop's watchdog: a loop that stands still gets a report with its stack, one that turns gets none.
+xcrun clang++ -O2 -std=c++20 -Wall -Wextra -Werror -Iruntime \
+    runtime/StallWatch.cpp tools/validate-stall-watch.cpp -o generated/validate-stall-watch
+generated/validate-stall-watch
 
 xcrun clang++ -O2 -std=c++20 -Wall -Wextra -Werror -Iruntime \
     runtime/GuestSpace.cpp runtime/Jit.cpp runtime/JitTranslate.cpp tools/validate-guest-space.cpp -o generated/validate-guest-space

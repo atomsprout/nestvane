@@ -17,9 +17,12 @@
 #include <cstring>
 #include <filesystem>
 #include <fcntl.h>
+#include "StallWatch.hpp"
 #include <sys/mman.h>
 #include <unistd.h>
+#include <optional>
 #include <sstream>
+#include <thread>
 #include <stdexcept>
 
 namespace nestvane {
@@ -461,12 +464,33 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
         if (done) done(std::exchange(diagnosticsReport, {}));
         diagnosticsReport.clear();
     };
+    // The watchdog of the main loop (StallWatch.hpp), when the app has named a place for its reports.
+    // NESTVANE_STALL_SECONDS=<first>:<lasting> sets other thresholds, for tests.
+    std::optional<stall::Watch> stallWatch;
+    if (init && !stall::directory().empty() && !std::getenv("NESTVANE_NO_STALL_WATCH")) {
+        stall::Options options;
+        if (const char* text = std::getenv("NESTVANE_STALL_SECONDS")) {
+            unsigned first = 0, lasting = 0;
+            if (std::sscanf(text, "%u:%u", &first, &lasting) == 2 && first && lasting > first) {
+                options.first = first;
+                options.lasting = lasting;
+            }
+        }
+        options.guestState = [&] { return linux.workerReport(machine, linux.processId()); };
+        options.head = stall::head();
+        stallWatch.emplace(std::move(options));
+    }
+    // NESTVANE_TEST_STALL=<after seconds>:<for seconds> makes the main loop stand still once, to try the watchdog.
+    unsigned testStallAfter = 0, testStallFor = 0;
+    if (const char* text = init ? std::getenv("NESTVANE_TEST_STALL") : nullptr)
+        if (std::sscanf(text, "%u:%u", &testStallAfter, &testStallFor) != 2) testStallAfter = testStallFor = 0;
     if (init) androidRunning.store(true);
     struct RunningMark {
         bool init;
         ~RunningMark() { if (init) androidRunning.store(false); }
     } runningMark{init};
     while (cpu.retired < instructionLimit) {
+        stall::turn();
         // The host can run out of memory for what a guest process does, anywhere here: that process
         // ends, as Linux's out-of-memory killer would end it, and Android goes on. It used to end everything.
         try {
@@ -512,6 +536,9 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
                 }
                 if (now >= nextSnapshot) captureSnapshot(now);
                 serveDiagnostics(now);
+                if (testStallFor && now - start >= seconds(testStallAfter)) {
+                    std::this_thread::sleep_for(seconds(std::exchange(testStallFor, 0)));
+                }
                 if (now >= nextMemoryCheck) {
                     // After ending one, look again soon: one app may not have been enough.
                     nextMemoryCheck = now + (linux.relieveMemoryPressure() ? milliseconds(250) : seconds(1));
