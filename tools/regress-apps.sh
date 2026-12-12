@@ -10,6 +10,7 @@
 # stay so; the run takes about eight minutes. Prints how many of the 25 checks found the right app in
 # front, the apps Nestvane ended for lack of address space, and fatal signals, exceptions and ANRs from
 # Android's log. Results are left in generated/regress-apps/, or in $NESTVANE_REGRESS_OUT (to run two devices at once).
+# Exit 0: all 25 right. 1: not all. 2: the run is not valid, as iOS put the app in the background meanwhile.
 set -uo pipefail
 cd "${0:A:h}/.."
 device=${1:?usage: regress-apps.sh <device UDID> [more environment]}
@@ -68,6 +69,12 @@ awk '/iOS physical footprint bytes/ && !/peak/ { now = $NF } /peak iOS physical 
      END { if (peak) printf "memory: %.2f GB at the end, %.2f GB at most, %.2f GB below the limit of iOS\n", now / 1e9, peak / 1e9, left / 1e9 }' $out/guest-live.txt 2>/dev/null
 # What iOS did to the app meanwhile (left the foreground, suspended): a run that stops with that is not Android's.
 [[ $(grep -c "" $out/app-state.txt 2>/dev/null) -gt 1 ]] && { echo "the app's state changed during the run:"; sed 1d $out/app-state.txt; }
+# In the background iOS suspends the app, and Android with it: such a run says nothing about Nestvane
+# (another app was started on the device, or somebody used it). Exit 2, to be run again.
+if [[ $right -ne ${#expected} ]] && grep -q "in the background" $out/app-state.txt 2>/dev/null; then
+    echo "NOT VALID: the app was put in the background during the run, and stopped there. Run it again with the device left alone."
+    exit 2
+fi
 echo "ended by Nestvane: $(grep -a -c 'Nestvane: ended' $out/boot-progress.txt)"
 grep -a 'Nestvane: ended' $out/boot-progress.txt | cut -c1-160
 echo "index of waiting threads wrong: $(grep -a -c 'Nestvane: the index' $out/boot-progress.txt)"
