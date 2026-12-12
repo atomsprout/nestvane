@@ -199,6 +199,17 @@ struct ProbeLinux {
     // For Export Diagnostics (DynamicProbe.hpp): the last of Android's log with the time and the process
     // of each line, in two halves that take turns (the older is dropped when the newer fills), and while
     // a report is being made, everything logged since it was asked for.
+    // The last calls that changed a process's memory map (mmap, munmap, mremap, mprotect, madvise), as
+    // they began: when a thread faults on memory that is mapped but not allowed, the ones that touched
+    // that place say who took the permission away and how long before (2.7: Element's "DefaultDispatch"
+    // thread, twice in some fifty test runs).
+    struct MemoryCall {
+        std::chrono::steady_clock::time_point at;
+        uint32_t process = 0, thread = 0, number = 0;
+        uint64_t address = 0, length = 0, argument = 0;
+    };
+    std::array<MemoryCall, 512> memoryCalls{};
+    size_t memoryCallNext = 0;
     std::string diagnosticLogOlder, diagnosticLog, diagnosticCapture;
     bool diagnosticCapturing = false;
     void keepDiagnosticLine(std::string_view message);

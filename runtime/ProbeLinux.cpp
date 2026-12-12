@@ -11177,7 +11177,27 @@ bool ProbeLinux::deliverMemoryFault(Machine& machine) {
             event << " mapping 0x" << segment->address << "+0x" << segment->mappedSize() << " flags " << segment->flags
                   << " accessible 0x" << segment->accessibleSize() << (segment->anonymous ? " anonymous" : "")
                   << (segment->shared ? " shared" : "");
+        // Who changed that place last: the calls of this process that began at or around the address.
+        if (segment != machine.segments.end()) {
+            const auto now = std::chrono::steady_clock::now();
+            unsigned shown = 0;
+            for (size_t back = 1; back <= memoryCalls.size() && back <= memoryCallNext && shown < 6; ++back) {
+                const auto& call = memoryCalls[(memoryCallNext - back) % memoryCalls.size()];
+                if (call.process != current->process->id || !call.length) continue;
+                const uint64_t end = call.address + call.length;
+                // mmap without an address (0) is left out: where it landed is not known here.
+                if (!call.address || call.address >= segment->address + segment->mappedSize() || end <= segment->address) continue;
+                const char* name = call.number == 226 ? "mprotect" : call.number == 215 ? "munmap" : call.number == 222 ? "mmap"
+                                 : call.number == 216 ? "mremap" : "madvise";
+                event << std::dec << "; " << std::chrono::duration_cast<std::chrono::microseconds>(now - call.at).count()
+                      << " us before, tid " << call.thread << " " << name << "(0x" << std::hex << call.address << ", 0x" << call.length
+                      << ", 0x" << call.argument << ")" << (address >= call.address && address < end ? " over the address" : "");
+                ++shown;
+            }
+            if (!shown) event << "; no call on this mapping among the last " << std::dec << memoryCalls.size() << " that changed memory";
+        }
         androidLogObserver(event.str());
+        keepDiagnosticLine(event.str());
     }
     if (installSignalFrame(machine, sigSegv, std::bit_cast<SignalWords>(info), address)) return true;
     // No handler for it, or it is blocked, or there is no room for the frame: Linux ends the process with
@@ -13561,6 +13581,12 @@ bool ProbeLinux::syscall(Machine& machine) {
     const uint64_t number = x[8];
     ++current->calls;
     stall::call(number, processId(), threadId());
+    if (number == 226 || number == 215 || number == 222 || number == 216 || number == 233) {
+        auto& entry = memoryCalls[memoryCallNext++ % memoryCalls.size()];
+        // mmap's protection is its third argument, as mprotect's and madvise's advice; mremap's new length its third.
+        entry = {std::chrono::steady_clock::now(), uint32_t(current->process->id), uint32_t(currentTid), uint32_t(number),
+                 x[0] & 0x00ff'ffff'ffff'ffffULL, x[1], x[2]};
+    }
     current->hostEventRetry.reset();
     current->idleBinder.reset();
     current->waitingBinder.reset();
