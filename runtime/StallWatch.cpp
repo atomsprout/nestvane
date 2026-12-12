@@ -24,6 +24,9 @@ Beat beat;
 
 namespace {
 std::string reportDirectory, reportHead;
+std::atomic_bool guestWanted{false};
+std::mutex quietMutex;
+std::string quietFile;
 
 constexpr unsigned maxThreads = 96, maxFrames = 40;
 
@@ -149,6 +152,15 @@ bool append(const std::string& path, const std::string& text) {
 
 void setDirectory(std::string directory) { reportDirectory = std::move(directory); }
 const std::string& directory() { return reportDirectory; }
+bool guestStateWanted() { return guestWanted.load(std::memory_order_relaxed) && guestWanted.exchange(false); }
+void deliverGuestState(const std::string& text) {
+    std::string file;
+    {
+        std::lock_guard lock(quietMutex);
+        file = quietFile;
+    }
+    if (!file.empty()) append(file, "\n== Guest threads (written by the main loop)\n" + text + "\n== End of the guest threads\n");
+}
 void setHead(std::string head) { reportHead = std::move(head); }
 const std::string& head() { return reportHead; }
 
@@ -226,6 +238,8 @@ struct Watch::State {
         pthread_setname_np("nestvane.stall-watch");
         using namespace std::chrono;
         uint64_t seen = beat.turns.load(std::memory_order_relaxed);
+        uint64_t seenCall = beat.callTurn.load(std::memory_order_relaxed);
+        unsigned quiet = 0;
         unsigned still = 0;
         std::string file;
         auto before = steady_clock::now();
@@ -247,6 +261,30 @@ struct Watch::State {
                 file.clear();
                 seen = turns;
                 still = 0;
+                // The loop turns. Has any guest thread begun a system call?
+                const uint64_t callTurn = beat.callTurn.load(std::memory_order_relaxed);
+                if (callTurn != seenCall || gap) {
+                    seenCall = callTurn;
+                    quiet = 0;
+                } else if (++quiet == options.lasting && !reportDirectory.empty()) {
+                    lock.unlock();
+                    std::ostringstream text;
+                    text << "Nestvane stall report, " << timeStamp("%Y-%m-%d %H:%M:%S %z") << "\n" << options.head
+                         << lastingMark << ": the main loop turns (turn " << turns << "), but no guest thread has begun a system call for "
+                         << options.lasting << " s.\n" << lastCall() << "\n== Host threads\n" << hostThreads(mainLoop) << "\n";
+                    describeImages(text);
+                    const std::string path = reportDirectory + "/stall-" + timeStamp("%Y%m%d-%H%M%S") + ".txt";
+                    if (append(path, text.str())) {
+                        {
+                            std::lock_guard keep(quietMutex);
+                            quietFile = path;
+                        }
+                        guestWanted.store(true);
+                        std::lock_guard keep(mutex);
+                        last = path;
+                    }
+                    lock.lock();
+                }
                 continue;
             }
             ++still;

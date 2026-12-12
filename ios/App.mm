@@ -1692,9 +1692,20 @@ static NSArray<NSURL*>* StallReports() {
     NSMutableArray<NSURL*>* reports = [NSMutableArray array];
     for (NSString* name in [[manager contentsOfDirectoryAtPath:documents.path error:nil] sortedArrayUsingSelector:@selector(compare:)])
         if ([name hasPrefix:@"stall-"] && [name hasSuffix:@".txt"]) [reports addObject:[documents URLByAppendingPathComponent:name]];
-    while (reports.count > 5) {
-        [manager removeItemAtURL:reports.firstObject error:nil];
-        [reports removeObjectAtIndex:0];
+    // Of those that passed by themselves the last five are kept, and the last five of those that lasted:
+    // a snapshot for a test stops the loop for some seconds each time, and must not push out a real one.
+    NSMutableArray<NSURL*>* passed = [NSMutableArray array];
+    NSMutableArray<NSURL*>* lasted = [NSMutableArray array];
+    for (NSURL* report in reports) {
+        NSString* text = [NSString stringWithContentsOfURL:report encoding:NSUTF8StringEncoding error:nil];
+        [[text containsString:@(nestvane::stall::lastingMark)] ? lasted : passed addObject:report];
+    }
+    for (NSMutableArray<NSURL*>* kind in @[passed, lasted]) {
+        while (kind.count > 5) {
+            [manager removeItemAtURL:kind.firstObject error:nil];
+            [reports removeObject:kind.firstObject];
+            [kind removeObjectAtIndex:0];
+        }
     }
     return reports;
 }
@@ -1703,10 +1714,12 @@ static NSArray<NSURL*>* StallReports() {
 // passed by itself leaves its file too, but is not told of.
 - (void)tellOfStallReport {
     static NSString* const toldKey = @"StallReportTold";
-    NSURL* report = StallReports().lastObject;
+    NSURL* report = nil;
+    for (NSURL* candidate in StallReports().reverseObjectEnumerator) {
+        NSString* text = [NSString stringWithContentsOfURL:candidate encoding:NSUTF8StringEncoding error:nil];
+        if ([text containsString:@(nestvane::stall::lastingMark)]) { report = candidate; break; }
+    }
     if (!report || [[NSUserDefaults.standardUserDefaults stringForKey:toldKey] isEqualToString:report.lastPathComponent]) return;
-    NSString* text = [NSString stringWithContentsOfURL:report encoding:NSUTF8StringEncoding error:nil];
-    if (![text containsString:@(nestvane::stall::lastingMark)]) return;
     [NSUserDefaults.standardUserDefaults setObject:report.lastPathComponent forKey:toldKey];
     UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Android Stood Still Last Time"
         message:@"Nestvane stopped running Android for more than half a minute and wrote down where it was. "

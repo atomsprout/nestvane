@@ -38,6 +38,13 @@ const std::string& head();
 // A line a report of the second stage begins with: a stall that lasted, which the app tells of.
 inline constexpr const char* lastingMark = "== Still standing";
 
+// The other kind of stall: the main loop turns, but no guest thread has begun a system call for
+// Options::lasting seconds. Android is never that quiet while the app runs, so everything in it is
+// waiting for something that does not come. The main loop is alive then, and writes down the guest's
+// threads itself: the watchdog asks, and the loop answers at its next look at the clock.
+bool guestStateWanted();
+void deliverGuestState(const std::string& text);
+
 struct Options {
     // Seconds without a turn before the first report, and before the second stage.
     unsigned first = 5, lasting = 30;

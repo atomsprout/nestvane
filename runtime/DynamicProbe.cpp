@@ -536,6 +536,7 @@ DynamicReport runProbe(const Image& image, ProbeLinux& linux, ProbeKind kind, st
                 }
                 if (now >= nextSnapshot) captureSnapshot(now);
                 serveDiagnostics(now);
+                if (stall::guestStateWanted()) stall::deliverGuestState(linux.workerReport(machine, linux.processId()));
                 if (testStallFor && now - start >= seconds(testStallAfter)) {
                     std::this_thread::sleep_for(seconds(std::exchange(testStallFor, 0)));
                 }
