@@ -35,6 +35,12 @@ const std::string& directory();
 void setHead(std::string head);
 const std::string& head();
 
+// A line with the time in "<directory>/app-state.txt": what happened to the app as a whole (it left the
+// foreground, it came back, the whole process stood still). A new Watch starts the file anew. A start of
+// Android that stops with no stall report next to it is explained here, or by nothing.
+inline constexpr const char* stateFile = "app-state.txt";
+void note(const std::string& text);
+
 // A line a report of the second stage begins with: a stall that lasted, which the app tells of.
 inline constexpr const char* lastingMark = "== Still standing";
 

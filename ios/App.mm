@@ -1412,6 +1412,17 @@ static void AskForRoot(NSString* name) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    // What iOS does to the app as a whole, next to the stall reports: Android stops with the app when
+    // iOS suspends it, and no watchdog inside the process can see that (runtime/StallWatch.hpp).
+    for (NSArray* state in @[@[UIApplicationWillResignActiveNotification, @"the app is no longer active (an alert, the app switcher, a call, the lock)"],
+                             @[UIApplicationDidEnterBackgroundNotification, @"the app is in the background: iOS suspends it within seconds"],
+                             @[UIApplicationWillEnterForegroundNotification, @"the app comes to the foreground again"],
+                             @[UIApplicationDidBecomeActiveNotification, @"the app is active"]]) {
+        NSString* words = state[1];
+        [NSNotificationCenter.defaultCenter addObserverForName:state[0] object:nil queue:nil usingBlock:^(NSNotification*) {
+            nestvane::stall::note(words.UTF8String);
+        }];
+    }
     self.view.backgroundColor = UIColor.blackColor;
 
     self.display = [GuestDisplayView new];
@@ -1782,7 +1793,8 @@ static NSArray<NSURL*>* StallReports() {
             NSURL* documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
             for (NSString* name in @[@"validation.txt", @"boot-milestones.txt", @"launcher-displayed.txt",
                                      @"display-first-frame.txt", @"network-path.txt", @"network-check.txt",
-                                     @"guest-watchdog.txt", @"guest-live.txt", @"boot-progress.txt"]) {
+                                     @"guest-watchdog.txt", @"guest-live.txt", @"boot-progress.txt",
+                                     @(nestvane::stall::stateFile)]) {
                 NSData* data = [NSData dataWithContentsOfURL:[documents URLByAppendingPathComponent:name]];
                 if (!data.length) continue;
                 // The start's log is long: its end is what matters.

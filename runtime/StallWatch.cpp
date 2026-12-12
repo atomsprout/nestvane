@@ -161,6 +161,9 @@ void deliverGuestState(const std::string& text) {
     }
     if (!file.empty()) append(file, "\n== Guest threads (written by the main loop)\n" + text + "\n== End of the guest threads\n");
 }
+void note(const std::string& text) {
+    if (!reportDirectory.empty()) append(reportDirectory + "/" + stateFile, timeStamp("%H:%M:%S ") + text + "\n");
+}
 void setHead(std::string head) { reportHead = std::move(head); }
 const std::string& head() { return reportHead; }
 
@@ -251,6 +254,11 @@ struct Watch::State {
             // A second that took three: this thread stood still too (the app was suspended, or a
             // debugger held it). Nothing is known about the main loop in that time.
             const bool gap = now - before > seconds(3);
+            if (gap) {
+                note("the whole process stood still for about " +
+                     std::to_string(duration_cast<seconds>(now - before).count() - 1) +
+                     " s until now (suspended by iOS, or held by a debugger)");
+            }
             before = now;
             const uint64_t turns = beat.turns.load(std::memory_order_relaxed);
             if (turns != seen || gap) {
@@ -324,6 +332,10 @@ struct Watch::State {
 Watch::Watch(Options options) : state(std::make_unique<State>()) {
     state->options = std::move(options);
     pthread_threadid_np(pthread_self(), &state->mainLoop);
+    if (!reportDirectory.empty()) {
+        ::unlink((reportDirectory + "/" + stateFile).c_str());
+        note("Android starts, " + timeStamp("%Y-%m-%d"));
+    }
     state->thread = std::thread([state = state.get()] { state->run(); });
 }
 

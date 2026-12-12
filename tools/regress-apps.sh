@@ -34,6 +34,9 @@ print(json.dumps(settings))' "$taps" "$more")
 # The list of apps in front starts empty.
 xcrun devicectl device copy to --device $device --domain-type appDataContainer --domain-identifier $bundle \
     --source /dev/null --destination Documents/Android/nestvane-test/fg.txt >/dev/null 2>&1
+# guest-live.txt is written 405 s in: an old one must not pass for this run's.
+xcrun devicectl device copy to --device $device --domain-type appDataContainer --domain-identifier $bundle \
+    --source /dev/null --destination Documents/guest-live.txt >/dev/null 2>&1
 # $NESTVANE_REGRESS_ARGS: arguments for the app, such as "-TabletLayout NO".
 # devicectl now and then says it could not determine the process identifier, and then the app is not
 # running (an iPad Air, 2026-12-05, each time the app had just been ended after a long session):
@@ -45,7 +48,7 @@ for try in 1 2 3; do
     echo "launch failed (is the device unlocked?): see $out/launch.log"; exit 1
 done
 sleep 420
-for file in boot-progress.txt boot-milestones.txt guest-live.txt Android/nestvane-test/fg.txt; do
+for file in boot-progress.txt boot-milestones.txt guest-live.txt app-state.txt Android/nestvane-test/fg.txt; do
     xcrun devicectl device copy from --device $device --domain-type appDataContainer --domain-identifier $bundle \
         --source Documents/$file --destination $out/${file:t} >/dev/null 2>&1
 done
@@ -63,6 +66,8 @@ echo "in front: $right/${#expected} (lines $checked)"
 awk '/iOS physical footprint bytes/ && !/peak/ { now = $NF } /peak iOS physical footprint/ { peak = $NF }
      /limit remaining/ { left = $NF }
      END { if (peak) printf "memory: %.2f GB at the end, %.2f GB at most, %.2f GB below the limit of iOS\n", now / 1e9, peak / 1e9, left / 1e9 }' $out/guest-live.txt 2>/dev/null
+# What iOS did to the app meanwhile (left the foreground, suspended): a run that stops with that is not Android's.
+[[ $(grep -c "" $out/app-state.txt 2>/dev/null) -gt 1 ]] && { echo "the app's state changed during the run:"; sed 1d $out/app-state.txt; }
 echo "ended by Nestvane: $(grep -a -c 'Nestvane: ended' $out/boot-progress.txt)"
 grep -a 'Nestvane: ended' $out/boot-progress.txt | cut -c1-160
 echo "index of waiting threads wrong: $(grep -a -c 'Nestvane: the index' $out/boot-progress.txt)"
