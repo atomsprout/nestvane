@@ -77,6 +77,7 @@ Nestvane 走的是剩下的那条路：**把 Android 重新构建并提前翻译
 - **清理后台**：长按 Nestvane 底栏的 Home 键，结束后台的应用、释放内存。
 - **设备的存储**：Android 的“存储空间”显示 Nestvane 所在卷的大小和剩余空间。
 - **可选的 JIT，给应用自带的原生代码用**（2.0；2.5.1 起不用开关）：在内存不少于 7 GB 的设备上（iPad Air M3、iPhone 17 Pro）从 StikDebug 打开 Nestvane，或者带着调试器启动，应用自带的原生代码就在设备上翻译，不再解释执行。照常打开则一切照旧。详见 [docs/zh-CN/using.md](docs/zh-CN/using.md)。
+- **停住时留下报告**（2.7）：Android 停住超过 5 秒，Nestvane 会写下停在哪里，下次打开时可以分享这份报告。
 - **没事可做时少干活**（2.6）：停在桌面时，iPhone 14 上主循环每秒醒约 140 次，原来约 450 次。
 - **iPad 上的平板布局**：在 iPad 上 Android 按平板的方式排版，带任务栏，Settings 分两栏；App 的 Settings 里有开关可以换回手机的布局。
 

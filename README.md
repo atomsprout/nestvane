@@ -100,6 +100,8 @@ for the app** gives that code the system it expects.
   a debugger attached, on a device with at least 7 GB of memory (iPad Air M3, iPhone 17 Pro), and the native code
   an app brings is translated on the device instead of interpreted. Opened as usual, nothing changes.
   [docs/using.md](docs/using.md#jit-optional-needs-a-debugger) has the details.
+- **A stall leaves a report** (2.7). If Android stands still for more than 5 s, Nestvane writes down where, and the
+  next time it is opened it offers the report to share.
 - **Little work while nothing happens** (2.6). Left at the home screen, Nestvane's main loop wakes about 140 times
   a second on an iPhone 14, down from about 450.
 - **A tablet's layout on an iPad.** Android is laid out as on a tablet there, with a taskbar and two panes in Settings;
